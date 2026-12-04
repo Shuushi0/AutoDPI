@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1 — 2026-12-04
+
+- macOS: on some Macs AutoDPI closed by itself a few seconds after it was opened, before its window could
+  be used (issue #4). It now opens as it should. Thanks to KelixAU, who reported it and sent a fix.
+
 ## 0.2.0 — 2026-12-04
 
 **Installing without a Terminal**

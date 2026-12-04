@@ -31,6 +31,9 @@ import AppKit
     static let pinned: TimeInterval = 5
 
     private var window: NSWindow?
+    /// The hosted view, measured whenever the content may have changed size.
+    private var content: NSView?
+    private var resizeQueued = false
     private var pinnedUntil = Date.distantPast
     /// Where the panel hangs from: its top center.
     private var anchor = NSPoint.zero
@@ -67,12 +70,20 @@ import AppKit
         PopoverView(store: store, settings: SettingsLauncher.shared)
             .background(PanelBackground())
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(GeometryReader { Color.clear.preference(key: PanelSizeKey.self, value: $0.size) })
+            .onPreferenceChange(PanelSizeKey.self) { _ in
+                MainActor.assumeIsolated { MainWindow.shared.contentMayHaveResized() }
+            }
     }
 
     func show() {
         if window == nil {
             let host = NSHostingController(rootView: Self.content(store: AppStore.shared))
-            host.sizingOptions = [.preferredContentSize]
+            // The window is sized here, after SwiftUI's layout pass, never by
+            // SwiftUI itself: a hosting view resizing its own window from
+            // inside that pass looped until the stack ran out on some Macs
+            // (issue #4).
+            host.sizingOptions = []
             let w = Panel(contentRect: NSRect(origin: .zero, size: host.view.fittingSize),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             w.contentViewController = host
@@ -89,6 +100,7 @@ import AppKit
             // The size first, then the place: placed while the view had no
             // size yet, the window then grew from where it was put.
             w.setContentSize(host.view.fittingSize)
+            content = host.view
             window = w
         }
         anchor = Self.anchorPoint()
@@ -136,7 +148,26 @@ import AppKit
     /// shorter than the list of events): it grows downwards from the top, as
     /// the real panel does.
     func windowDidResize(_ notification: Notification) {
-        place()
+        // Not from inside the resize that called this.
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.place() } }
+    }
+
+    /// Follows the content's size once the current layout pass is over, and
+    /// only when it really changed.
+    func contentMayHaveResized() {
+        guard !resizeQueued else { return }
+        resizeQueued = true
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.resizeQueued = false
+                guard let w = self.window, let v = self.content else { return }
+                let want = v.fittingSize
+                let have = w.contentLayoutRect.size
+                guard want.width > 0, want.height > 0,
+                      abs(want.width - have.width) > 0.5 || abs(want.height - have.height) > 0.5 else { return }
+                w.setContentSize(want)
+            }
+        }
     }
 
     /// May it close now? Not in its first seconds before the service is
@@ -182,4 +213,10 @@ private struct PanelBackground: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
+/// The size the panel's content takes, so the window can follow it.
+private struct PanelSizeKey: PreferenceKey {
+    static let defaultValue = CGSize.zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
 }
