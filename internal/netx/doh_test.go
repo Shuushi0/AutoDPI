@@ -190,3 +190,52 @@ func TestDefaultsAndCleanServers(t *testing.T) {
 		t.Fatal("no servers must be an error")
 	}
 }
+
+// The trace page is Cloudflare's. With resolvers of another service
+// configured (doh_servers), none of them has it: the address then comes from
+// the hosts that do, and from them only when the configured ones did not
+// tell. (Without it the network was never identified, and what was learned
+// stayed with the router instead of the provider.)
+func TestPublicIPAsksTheTraceHostsWhenTheResolversHaveNoSuchPage(t *testing.T) {
+	notCloudflare := func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/cdn-cgi/trace") {
+			w.WriteHeader(404)
+			return
+		}
+		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"data":"192.0.2.7"}]}`)
+	}
+	other := newFakeDoH(t, notCloudflare)
+	trace := newFakeDoH(t, answerA("198.51.100.9"))
+
+	d := client(time.Second, other)
+	if _, err := d.PublicIP(context.Background()); err == nil {
+		t.Fatal("an address without anyone to ask")
+	}
+	d.Trace = []string{trace.URL}
+	ip, err := d.PublicIP(context.Background())
+	if err != nil || ip.String() != "198.51.100.9" {
+		t.Fatalf("ip = %v, %v", ip, err)
+	}
+	// The resolver still answers names: it was never the trace host's job.
+	if ips, err := d.LookupIPv4(context.Background(), "example.com"); err != nil || ips[0].String() != "192.0.2.7" {
+		t.Fatalf("lookup = %v, %v", ips, err)
+	}
+
+	// A resolver that has the page is not asked twice, and the trace hosts
+	// are left alone when it told.
+	cf := newFakeDoH(t, answerA("203.0.113.5"))
+	d = client(time.Second, cf)
+	d.Trace = []string{cf.URL, trace.URL}
+	before := trace.hits.Load()
+	if ip, err = d.PublicIP(context.Background()); err != nil || ip.String() != "203.0.113.5" {
+		t.Fatalf("ip = %v, %v", ip, err)
+	}
+	if cf.hits.Load() != 1 || trace.hits.Load() != before {
+		t.Fatalf("asked the resolver %d times and the trace host %d more", cf.hits.Load(), trace.hits.Load()-before)
+	}
+
+	// The defaults carry the trace hosts; a client built by hand has none.
+	if got := NewDoHServers(&Dialer{}, []string{"9.9.9.9"}).Trace; len(got) != 2 || got[0] != "https://1.1.1.1" {
+		t.Fatalf("trace hosts %v", got)
+	}
+}

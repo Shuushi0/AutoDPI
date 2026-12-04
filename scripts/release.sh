@@ -1,12 +1,13 @@
 #!/bin/bash
 # Build the release archives from scratch (needs Go, clang/Xcode CLT, curl; macOS arm64 host).
 # Output in dist/release/:
-#   autodpi-macos-arm64-VERSION.zip    autodpi, AutoDPI.app (menu bar app),
-#                                      restore-network.sh, license and READMEs
-#   autodpi-windows-amd64-VERSION.zip  autodpi.exe, autodpi-tray.exe (tray app),
-#                                      AutoDPI.cmd, AutoDPI Panel.cmd, autodpi-menu.ps1,
-#                                      restore-network.ps1, docs/windows-test.md (where
-#                                      the READMEs link it), license and READMEs
+#   AutoDPI-VERSION.dmg                what people install from on macOS: the app (it
+#                                      carries the service program and installs it)
+#   autodpi-macos-arm64-VERSION.zip    what installed copies update from: autodpi,
+#                                      AutoDPI.app, restore-network.sh, license and READMEs
+#   autodpi-windows-amd64-VERSION.zip  AutoDPI Setup.exe (what people open: the tray app,
+#                                      whose window installs and updates), autodpi.exe,
+#                                      autodpi-tray.exe, restore-network.ps1, license and READMEs
 #   SHA256SUMS, SHA256SUMS.sig  (the signature installed copies check before
 #                                updating; key: AUTODPI_SIGN_KEY, default
 #                                ~/.autodpi-signing/release.key)
@@ -24,6 +25,8 @@ KEY=${AUTODPI_SIGN_KEY:-$HOME/.autodpi-signing/release.key}
 # binaries to other files, sing-box to another feature set or source, and the
 # output to another place, all without a word in the result.
 unset AUTODPI_BINDIR AUTODPI_OUT SB_TAGS SB_NOPIN SINGBOX_SOURCE AUTODPI_HOME AUTODPI_LANG
+# DMG_PLAIN builds the disk image without its window layout (build-dmg.sh).
+unset DMG_PLAIN
 # The same for Go's own switches. GOENV=off is what shuts out settings saved
 # with `go env -w`: a variable exported EMPTY does not override them (Go then
 # reads its env file), so a saved GOFLAGS=-skip=... ran the suite without the
@@ -155,6 +158,7 @@ cp dist/autodpi "$M/"
 cp -R dist/AutoDPI.app "$M/"
 cp scripts/restore-network.sh $DOCS "$M/"
 (cd "$OUT" && zip -qry "autodpi-macos-arm64-$VER.zip" "autodpi-macos-arm64-$VER")
+scripts/build-dmg.sh "$OUT/AutoDPI-$VER.dmg"
 
 echo "== Windows (amd64)"
 scripts/fetch-bins-windows.sh
@@ -176,13 +180,29 @@ novulns dist/autodpi.exe dist/autodpi-tray.exe bin/sing-box.exe
 W="$OUT/autodpi-windows-amd64-$VER"
 mkdir -p "$W"
 cp dist/autodpi.exe dist/autodpi-tray.exe "$W/"
-cp scripts/restore-network.ps1 scripts/windows/AutoDPI.cmd "scripts/windows/AutoDPI Panel.cmd" \
-    scripts/windows/autodpi-menu.ps1 $DOCS "$W/"
-mkdir -p "$W/docs" && cp docs/windows-test.md "$W/docs/" # where the READMEs link it
+# What people double-click: the tray app under a name that says so. Its
+# window installs, removes, tries and reports (cmd/autodpi-tray/setup_windows.go).
+# autodpi-tray.exe stays beside it: install and the updater take that name.
+# NOT "AutoDPI.exe": Windows (and this Mac's disk) take that for autodpi.exe,
+# and the copy went over the service program: a zip that could install nothing.
+cp dist/autodpi-tray.exe "$W/AutoDPI Setup.exe"
+cp scripts/restore-network.ps1 $DOCS "$W/"
 (cd "$OUT" && zip -qry "autodpi-windows-amd64-$VER.zip" "autodpi-windows-amd64-$VER")
 
 rm -rf "$M" "$W"
-(cd "$OUT" && shasum -a 256 *.zip | tee SHA256SUMS)
+# No two files of an archive may differ only in the case of their letters:
+# on Windows and on a Mac they are one file, and the second replaces the
+# first without a word (see "AutoDPI Setup.exe" above).
+for z in "$OUT"/*.zip; do
+    dup=$(unzip -Z1 "$z" | tr '[:upper:]' '[:lower:]' | sort | uniq -d)
+    [ -z "$dup" ] || { echo "$z holds names that differ only in case: $dup" >&2; exit 1; }
+done
+# And each archive carries the program that installs: one that is the tray
+# app under another name is no service program.
+unzip -p "$OUT/autodpi-windows-amd64-$VER.zip" "autodpi-windows-amd64-$VER/autodpi.exe" > "$OUT/.check.exe"
+cmp -s "$OUT/.check.exe" dist/autodpi.exe || { rm -f "$OUT/.check.exe"; echo "the Windows archive's autodpi.exe is not dist/autodpi.exe" >&2; exit 1; }
+rm -f "$OUT/.check.exe"
+(cd "$OUT" && shasum -a 256 *.zip *.dmg | tee SHA256SUMS)
 if [ -f "$KEY" ]; then
     go run ./tools/relsign sign "$KEY" "$OUT/SHA256SUMS"
     echo "signed: $OUT/SHA256SUMS.sig"

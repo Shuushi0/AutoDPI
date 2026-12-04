@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/config"
+	"github.com/Shuushi0/AutoDPI/internal/domain"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
+	"github.com/Shuushi0/AutoDPI/internal/report"
 )
 
 // ctl performs one control-socket request and returns the raw response data.
@@ -99,6 +101,162 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request) {
 	s.forward(w, ipc.Request{Cmd: "add", Domain: in.Domain, Engine: in.Engine}, 10*time.Second)
 }
 
+// test asks the service to look at one site now: does it open as it is, is
+// it blocked, which engine opens it. The command line had this (`autodpi
+// test`); the page did not, and it is the first thing asked when a site does
+// not open. The service takes its time (every engine, each with a timeout).
+func (s *Server) test(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Host string
+		All  bool
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	in.Host = strings.TrimSpace(in.Host)
+	if in.Host == "" {
+		writeErr(w, http.StatusBadRequest, errors.New(i18n.T("alan adı boş", "the domain is empty")))
+		return
+	}
+	s.forward(w, ipc.Request{Cmd: "test", Host: in.Host, All: in.All}, 3*time.Minute)
+}
+
+// Check is one line of the checks: what was looked at, whether it is as it
+// should be (info: a "no" that is no fault), and what was found.
+type Check struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Info   bool   `json:"info"`
+	Detail string `json:"detail"`
+}
+
+func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
+	if s.Doctor == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden denetim çalıştırılamaz", "the checks cannot be run from this window")))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checks": s.Doctor()})
+}
+
+// conflict looks for GoodbyeDPI and zapret now: {"name": ""} when neither runs.
+func (s *Server) conflict(w http.ResponseWriter, r *http.Request) {
+	if s.Conflict == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden denetlenemez", "this cannot be checked from this window")))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.Conflict()})
+}
+
+// proxy looks for a proxy setting left pointing at this computer now:
+// {"proxy": null} when there is none.
+func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
+	if s.Proxy == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden proxy ayarına bakılamaz", "the proxy setting cannot be looked at from this window")))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proxy": s.Proxy()})
+}
+
+// clearProxy turns it off, then says what is left.
+func (s *Server) clearProxy(w http.ResponseWriter, r *http.Request) {
+	if s.Proxy == nil || s.ClearProxy == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden proxy ayarı değiştirilemez", "the proxy setting cannot be changed from this window")))
+		return
+	}
+	if err := s.ClearProxy(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proxy": s.Proxy()})
+}
+
+// showState asks the service to report a state for a while, as a test:
+// {"state": "error"}. The icon, the window and this page show it.
+func (s *Server) showState(w http.ResponseWriter, r *http.Request) {
+	var in struct{ State string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	s.forward(w, ipc.Request{Cmd: "maint", Action: "show-state", State: in.State}, 10*time.Second)
+}
+
+// menuBar switches one of the macOS menu bar icon's looks:
+// {"name": "color"|"text", "on": true}. The answer is what the app now holds.
+func (s *Server) menuBar(w http.ResponseWriter, r *http.Request) {
+	if s.MenuBar == nil || s.SetMenuBar == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu ayar yalnızca macOS'ta var", "this setting is on macOS only")))
+		return
+	}
+	var in struct {
+		Name string
+		On   bool
+	}
+	if !readBody(w, r, &in) {
+		return
+	}
+	if _, ok := s.MenuBar()[in.Name]; !ok {
+		writeErr(w, http.StatusBadRequest, errors.New(i18n.T("bilinmeyen simge ayarı: ", "unknown icon setting: ")+in.Name))
+		return
+	}
+	if err := s.SetMenuBar(in.Name, in.On); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.MenuBar())
+}
+
+// stopConflict stops them, then says what still runs.
+func (s *Server) stopConflict(w http.ResponseWriter, r *http.Request) {
+	if s.StopConflicts == nil || s.Conflict == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden durdurulamaz", "this cannot be stopped from this window")))
+		return
+	}
+	if err := s.StopConflicts(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": s.Conflict()})
+}
+
+// lab measures, for one site, which technique gets through on this network.
+// It takes a while (every technique, each with its own wait).
+func (s *Server) lab(w http.ResponseWriter, r *http.Request) {
+	if s.Lab == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden ölçüm yapılamaz", "no measurement can be made from this window")))
+		return
+	}
+	var in struct{ Host string }
+	if !readBody(w, r, &in) {
+		return
+	}
+	host, ok := domain.Normalize(strings.TrimSpace(in.Host))
+	if !ok {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf(i18n.T("geçersiz alan adı %q", "invalid domain %q"), in.Host))
+		return
+	}
+	out, err := s.Lab(r.Context(), host)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"host": host, "output": out})
+}
+
+// report writes the support report on this computer and says where it is and
+// what the user must know before sharing it. Nothing is sent anywhere.
+func (s *Server) report(w http.ResponseWriter, r *http.Request) {
+	if s.Report == nil {
+		writeErr(w, http.StatusNotFound, errors.New(i18n.T("bu pencereden rapor yazılamaz", "no report can be written from this window")))
+		return
+	}
+	path, err := s.Report(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"path": path, "warning": report.Warning()})
+}
+
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	var in struct{ Domain string }
 	if !readBody(w, r, &in) {
@@ -124,6 +282,13 @@ type Settings struct {
 	HedgeMS     int      `json:"hedge_ms"`
 	Language    string   `json:"language"` // "tr", "en" or "" (the system's)
 	UpdateHours int      `json:"update_check_hours"`
+	Direct      []string `json:"direct_domains"` // sites to leave alone
+	DoH         []string `json:"doh_servers"`    // the DNS servers, IP addresses
+}
+
+// settingsOf is the page's view of a config.
+func settingsOf(c config.Config) Settings {
+	return Settings{c.Engines, c.SpoofSNI, c.DNSTakeover, c.BlockQUIC, c.EscalateOnSilence, c.LocalDomains, c.RetestHours, c.HedgeMS, c.Language, c.UpdateCheckHours, c.DirectDomains, c.DoHServers}
 }
 
 // KnownEngines is the list the engine-order editor offers.
@@ -144,7 +309,10 @@ func offered(c config.Config) []string {
 
 func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	c, err := config.Load(s.ConfigPath)
-	out := map[string]any{"path": s.ConfigPath}
+	out := map[string]any{"path": s.ConfigPath, "report": s.Report != nil, "doctor": s.Doctor != nil, "lab": s.Lab != nil, "conflict": s.Conflict != nil, "proxy": s.Proxy != nil}
+	if s.MenuBar != nil {
+		out["menubar"] = s.MenuBar()
+	}
 	if err != nil {
 		// The service runs on the defaults while the file is like this (it
 		// does not parse, or holds a value the service refuses), and says so
@@ -157,7 +325,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 		out["warning"] = strings.Join(c.Warnings, "; ")
 	}
 	out["known_engines"] = offered(c)
-	out["settings"] = Settings{c.Engines, c.SpoofSNI, c.DNSTakeover, c.BlockQUIC, c.EscalateOnSilence, c.LocalDomains, c.RetestHours, c.HedgeMS, c.Language, c.UpdateCheckHours}
+	out["settings"] = settingsOf(c)
 	out["system_language"] = i18n.System()
 	writeJSON(w, http.StatusOK, out)
 }
@@ -225,6 +393,15 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	if _, ok := present["update_check_hours"]; !ok {
 		in.UpdateHours = cur.UpdateCheckHours
 	}
+	// A page of an earlier version (still open in a tab) does not send
+	// these: what the file has stays.
+	if _, ok := present["direct_domains"]; !ok {
+		in.Direct = cur.DirectDomains
+	}
+	if _, ok := present["doh_servers"]; !ok {
+		in.DoH = cur.DoHServers
+	}
+	in.Direct = append([]string(nil), in.Direct...)
 	in.Local = append([]string(nil), in.Local...) // MergeConfig tidies the entries in place
 	data, err := MergeConfig(s.ConfigPath, in)
 	if err != nil {
@@ -241,7 +418,7 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	// the rights for it): no command for the user to type.
 	live := in
 	live.UpdateHours, live.Language = cur.UpdateCheckHours, cur.Language
-	was := Settings{cur.Engines, cur.SpoofSNI, cur.DNSTakeover, cur.BlockQUIC, cur.EscalateOnSilence, cur.LocalDomains, cur.RetestHours, cur.HedgeMS, cur.Language, cur.UpdateCheckHours}
+	was := settingsOf(cur)
 	message, restarted := i18n.T("Ayarlar kaydedildi.", "Settings saved."), false
 	if unreadable || !sameSettings(live, was) {
 		switch rerr := s.Call(ipc.Request{Cmd: "maint", Action: "restart"}, nil, 20*time.Second); {
@@ -281,6 +458,12 @@ func sameSettings(a, b Settings) bool {
 		}
 		if len(s.Engines) == 0 {
 			s.Engines = nil
+		}
+		if len(s.Direct) == 0 {
+			s.Direct = nil
+		}
+		if len(s.DoH) == 0 {
+			s.DoH = nil
 		}
 		s.SpoofSNI = strings.TrimSpace(s.SpoofSNI)
 		return s

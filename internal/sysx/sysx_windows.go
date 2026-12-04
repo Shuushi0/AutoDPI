@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unsafe"
@@ -343,6 +344,22 @@ func imagePath(pid uint32) string {
 	return windows.UTF16ToString(buf[:n])
 }
 
+// ForeignSingBox reports whether a sing-box.exe runs from anywhere but dir:
+// another sing-box based program, which may be using the same WinDivert
+// driver. One whose path cannot be read counts as foreign.
+func ForeignSingBox(dir string) bool {
+	dir = strings.ToLower(filepath.Clean(dir)) + `\`
+	for _, p := range processes(true) {
+		if !strings.EqualFold(p.exe, "sing-box.exe") {
+			continue
+		}
+		if p.path == "" || !strings.HasPrefix(strings.ToLower(p.path), dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // KillByPath terminates every process whose image is one of paths (compared
 // case-insensitively, as NTFS does). It reports the paths that matched.
 func KillByPath(paths ...string) []string {
@@ -363,6 +380,17 @@ func KillByPath(paths ...string) []string {
 		}
 	}
 	return hit
+}
+
+// RunningFrom reports whether a process runs the program at path.
+func RunningFrom(path string) bool {
+	want := strings.ToLower(filepath.Clean(path))
+	for _, p := range processes(true) {
+		if p.path != "" && strings.ToLower(filepath.Clean(p.path)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 // killWait bounds the wait for one terminated process to be gone.
@@ -430,6 +458,20 @@ func ConflictingTool() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// KillConflictingTools ends every running GoodbyeDPI and zapret process and
+// returns the names of those it ended.
+func KillConflictingTools() []string {
+	var out []string
+	for _, p := range processes(false) {
+		for _, t := range conflictingTools {
+			if strings.EqualFold(p.exe, t.exe) && terminateAndWait(p.pid) && !slices.Contains(out, t.name) {
+				out = append(out, t.name)
+			}
+		}
+	}
+	return out
 }
 
 // KillOtherInstances terminates every other process of the running

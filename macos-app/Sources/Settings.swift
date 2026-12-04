@@ -29,6 +29,8 @@ final class SettingsLauncher: ObservableObject {
             "/usr/local/bin/autodpi",
             "/opt/homebrew/bin/autodpi",
             "/Library/Application Support/AutoDPI/autodpi",
+            // A five-minute trial's copy (AppStore.startTrial), before any install.
+            "/Library/Application Support/AutoDPI/trial/autodpi",
         ]
         // Next to the .app (dist/AutoDPI.app beside dist/autodpi) for dev builds.
         let appDir = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
@@ -51,7 +53,9 @@ final class SettingsLauncher: ObservableObject {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: bin)
-        p.arguments = ["ui"] + extraArgs
+        // --idle: the page may outlive this app (the icon hidden, or gone
+        // again after an error); it then stops by itself once unused.
+        p.arguments = ["ui", "--idle", "10m"] + extraArgs
         let out = Pipe()
         p.standardOutput = out
         p.standardError = out
@@ -96,5 +100,12 @@ final class SettingsLauncher: ObservableObject {
     func shutdown() {
         if let p = process, p.isRunning { p.terminate() }
         process = nil
+    }
+
+    /// The app leaves but the open page stays: it was started with --idle
+    /// and stops by itself once nobody uses it.
+    func detach() {
+        process = nil
+        url = nil
     }
 }

@@ -112,6 +112,35 @@ func TestTheBinaryIsBuiltFromThePinnedModules(t *testing.T) {
 	}
 }
 
+// AutoDPI's changes to sing-box (tools/singbox/patches) are not in the module
+// information above: the build applies them to the vendored source. The
+// binary names them instead, and must name exactly those: one built without
+// them would look like this build and lack its fixes.
+func TestTheBuildNamesItsPatches(t *testing.T) {
+	bin, _ := ownBuild(t)
+	files, err := filepath.Glob(filepath.Join("..", "..", "tools", "singbox", "patches", "*.patch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, f := range files {
+		want = append(want, strings.TrimSuffix(filepath.Base(f), ".patch"))
+	}
+	out, err := exec.Command(bin, "version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, "Patches:"); ok {
+			got = strings.TrimSpace(v)
+		}
+	}
+	if got != strings.Join(want, ",") {
+		t.Fatalf("the build names the patches %q, tools/singbox/patches holds %q", got, strings.Join(want, ","))
+	}
+}
+
 // The TUN's "mixed" stack needs gVisor in the build. `sing-box check` accepts
 // a TUN configuration without it (only the WireGuard endpoint refuses), so a
 // build that lost the tag would pass the contract for everyone who does not

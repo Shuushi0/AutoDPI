@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/audit"
 	"github.com/Shuushi0/AutoDPI/internal/domain"
 	"github.com/Shuushi0/AutoDPI/internal/embedded"
+	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/netid"
 	"github.com/Shuushi0/AutoDPI/internal/observer"
 	"github.com/Shuushi0/AutoDPI/internal/store"
+	"github.com/Shuushi0/AutoDPI/internal/version"
 )
 
 type JournalEntry struct {
@@ -48,6 +51,7 @@ func (d *Daemon) note(kind, subject, detail string) {
 
 type Status struct {
 	Version    string          `json:"version"`
+	Build      string          `json:"build,omitempty"` // the commit this build was made from (version.Build)
 	PID        int             `json:"pid"`
 	State      string          `json:"state"`
 	Detail     string          `json:"detail,omitempty"`
@@ -61,6 +65,12 @@ type Status struct {
 	Embedded   bool            `json:"embedded"`
 	Update     *UpdateStatus   `json:"update,omitempty"`
 	Findings   []audit.Finding `json:"findings,omitempty"` // the system audit's latest result
+	// TrialLeft is the seconds a trial run (daemon --for) has left before it
+	// stops by itself; the setup window counts it down.
+	TrialLeft int `json:"trial_left,omitempty"`
+	// Conflict names another DPI-bypass program that is running (GoodbyeDPI,
+	// zapret): the apps show it in red with a button that stops it.
+	Conflict string `json:"conflict,omitempty"`
 }
 
 type NetworkList struct {
@@ -84,23 +94,56 @@ type TestResult struct {
 	Order   []string          `json:"order,omitempty"` // the engines of Engines in ladder order
 }
 
-func (d *Daemon) status() Status {
+func (d *Daemon) status() Status { return d.statusIn(i18n.T) }
+
+// statusIn is status with its texts in the asker's language (see worded): T
+// is the request's, so the page and the apps read Turkish from a service
+// whose own language, a root process's, is English.
+func (d *Daemon) statusIn(T func(tr, en string) string) Status {
 	d.mu.Lock()
-	state, detail, pid, findings := d.state, d.detail, d.sbPID, d.findings
+	state, detail, pid, findings, health, engine, tool := d.state, d.detail, d.sbPID, d.findings, d.healthLine(T), d.engineLine(T), d.toolName
+	if s, why := d.shownNow(T); s != "" {
+		state, detail = s, why // "Try the states" on the settings page
+	}
 	d.mu.Unlock()
+	detail = worded(detail, T("tr", "en") == "tr")
 	net := d.sys.network()
+	if net.Provisional {
+		// A router seen before: its network is known already (store
+		// aliases) while the AS lookup runs again; say which.
+		if to := d.st.Resolve(net.Key); to != net.Key {
+			for _, n := range d.st.Networks() {
+				if n.Key == to && n.Label != "" {
+					net.Label, net.Provisional = n.Label, false
+				}
+			}
+		}
+		if net.Provisional && net.Iface != "" && net.Gateway != "" {
+			net.Label = fmt.Sprintf(T("%s, ağ geçidi %s", "%s via %s"), net.Iface, net.Gateway)
+		}
+	}
 	var upd *UpdateStatus
 	if d.upd != nil {
 		u := d.upd.status()
 		upd = &u
 	}
 	return Status{
-		Version: Version, PID: os.Getpid(), State: state, Detail: statusDetail(detail, findings),
+		Version: Version, Build: version.Build(), PID: os.Getpid(), State: state, Detail: statusDetail(detail, []string{health, engine, d.configLine(T)}, findings),
 		Uptime:     max(wallSince(d.started), 0).Round(time.Second).String(), // asleep counts: it is how long ago the service started
 		SingBoxPID: pid, Network: net, Entries: len(d.st.List(net.Key)), Open: d.openCount(),
 		Engines: d.engineNames(), Observer: d.obs.Stats(), Embedded: embedded.Embedded(),
-		Update: upd, Findings: findings,
+		Update: upd, Findings: findings, TrialLeft: d.trialLeft(), Conflict: tool,
 	}
+}
+
+// trialLeft is what is left of a limited run, in whole seconds (at least 1
+// while it runs); 0 for a service that runs until it is stopped.
+func (d *Daemon) trialLeft() int {
+	if d.opt.MaxRuntime <= 0 {
+		return 0
+	}
+	left := d.opt.MaxRuntime - max(wallSince(d.started), 0)
+	return max(int((left+time.Second-1)/time.Second), 1)
 }
 
 // reply answers a control-socket request: handle, with its sentinel errors in
@@ -116,10 +159,10 @@ func (d *Daemon) reply(ctx context.Context, r ipc.Request) (any, error) {
 func (d *Daemon) handle(ctx context.Context, r ipc.Request) (any, error) {
 	switch r.Cmd {
 	case "status":
-		return d.status(), nil
+		return d.statusIn(r.T), nil
 
 	case "list":
-		cur := d.sys.network().Key
+		cur := d.st.Resolve(d.sys.network().Key) // a known router's gateway key stands for its AS network
 		var out ListResult
 		for _, n := range d.st.Networks() {
 			if !r.All && n.Key != cur {
@@ -177,8 +220,14 @@ func (d *Daemon) handle(ctx context.Context, r ipc.Request) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf(r.T("geçersiz host %q", "invalid host %q"), r.Host)
 		}
+		started := time.Now()
 		v := d.sys.check(ctx, d.sys.network().Key, host, nil, r.All)
 		res := TestResult{Host: host, Verdict: v.Kind.String(), Engine: v.Engine, Engines: v.Engines}
+		if out, ok := res.Engines["tlsspoof"]; ok && !strings.HasPrefix(out, "ok") {
+			if why := d.spoofReason(started); why != "" {
+				res.Engines["tlsspoof"] = out + r.T(" (sahte paket gönderilemedi: ", " (the decoy was not sent: ") + why + ")"
+			}
+		}
 		for _, p := range v.Direct {
 			res.Direct = append(res.Direct, p.String())
 		}
@@ -209,6 +258,13 @@ func (d *Daemon) handle(ctx context.Context, r ipc.Request) (any, error) {
 		}
 		return d.upd.request(ctx, r)
 
+	case "unopened":
+		l := d.unopenedList()
+		for i := range l {
+			l[i].Detail = worded(l[i].Detail, r.T("tr", "en") == "tr")
+		}
+		return l, nil
+
 	case "log":
 		n := r.N
 		if n <= 0 {
@@ -221,7 +277,13 @@ func (d *Daemon) handle(ctx context.Context, r ipc.Request) (any, error) {
 		if len(j) > n {
 			j = j[len(j)-n:]
 		}
-		return append([]JournalEntry(nil), j...), nil
+		// A copy, in the asker's language (see worded): the journal itself
+		// keeps the text as it was written.
+		out := append([]JournalEntry(nil), j...)
+		for i := range out {
+			out[i].Detail = worded(out[i].Detail, r.T("tr", "en") == "tr")
+		}
+		return out, nil
 	}
 	return nil, fmt.Errorf(r.T("bilinmeyen komut %q", "unknown command %q"), r.Cmd)
 }

@@ -48,6 +48,27 @@ type data struct {
 	Version  int                 `json:"version"`
 	Paused   bool                `json:"paused,omitempty"`
 	Networks map[string]*Network `json:"networks"`
+	// Aliases maps a provisional gateway key to the network it turned out to
+	// be (Rekey). After a restart the same router has the same gateway key
+	// for the minute the AS lookup takes; with the alias its list is used
+	// right away, and nothing is learned under the gateway key again.
+	Aliases map[string]string `json:"aliases,omitempty"`
+}
+
+// aliasLocked is the network key stands for (itself when it is no alias).
+func (s *Store) aliasLocked(key string) string {
+	if to, ok := s.d.Aliases[key]; ok && s.d.Networks[to] != nil {
+		return to
+	}
+	return key
+}
+
+// Resolve is the network key stands for: the AS network a gateway key
+// turned out to be, or key itself.
+func (s *Store) Resolve(key string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.aliasLocked(key)
 }
 
 // Migration describes what Open did to an older state file.
@@ -170,6 +191,12 @@ func (s *Store) snapshotLocked() data {
 		}
 		c.Networks[k] = &nn
 	}
+	if s.d.Aliases != nil {
+		c.Aliases = make(map[string]string, len(s.d.Aliases))
+		for k, v := range s.d.Aliases {
+			c.Aliases[k] = v
+		}
+	}
 	return c
 }
 
@@ -250,6 +277,9 @@ func (s *Store) SetPaused(p bool) error {
 func (s *Store) Touch(key, label string) (created bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if to := s.aliasLocked(key); to != key {
+		key, label = to, "" // the AS network keeps its own name
+	}
 	snap := s.snapshotLocked()
 	n := s.d.Networks[key]
 	if n == nil {
@@ -300,6 +330,7 @@ func (s *Store) Add(key string, e Entry) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key = s.aliasLocked(key)
 	n := s.d.Networks[key]
 	if n == nil {
 		return false, fmt.Errorf("unknown network %q", key)
@@ -377,6 +408,7 @@ func (s *Store) Remove(key, host string) (bool, error) {
 	host, _ = domain.Normalize(host)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key = s.aliasLocked(key)
 	n := s.d.Networks[key]
 	if n == nil || n.Entries[host] == nil {
 		return false, nil
@@ -395,6 +427,7 @@ func (s *Store) Remove(key, host string) (bool, error) {
 func (s *Store) ClearAuto(key string, all bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	key = s.aliasLocked(key)
 	snap := s.snapshotLocked()
 	n := 0
 	for k, nw := range s.d.Networks {
@@ -426,7 +459,7 @@ func (s *Store) Match(key, host string) (Entry, bool) {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	n := s.d.Networks[key]
+	n := s.d.Networks[s.aliasLocked(key)]
 	if n == nil {
 		return Entry{}, false
 	}
@@ -440,7 +473,7 @@ func (s *Store) Match(key, host string) (Entry, bool) {
 func (s *Store) Get(key, host string) (Entry, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if n := s.d.Networks[key]; n != nil && n.Entries[host] != nil {
+	if n := s.d.Networks[s.aliasLocked(key)]; n != nil && n.Entries[host] != nil {
 		return *n.Entries[host], true
 	}
 	return Entry{}, false
@@ -454,7 +487,7 @@ func (s *Store) Get(key, host string) (Entry, bool) {
 func (s *Store) Edit(key, host string, fn func(e *Entry) (remove bool)) (found, removed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := s.d.Networks[key]
+	n := s.d.Networks[s.aliasLocked(key)]
 	if n == nil || n.Entries[host] == nil {
 		return false, false, nil
 	}
@@ -482,7 +515,7 @@ func (s *Store) Update(key, host string, fn func(*Entry)) error {
 func (s *Store) List(key string) []Entry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	n := s.d.Networks[key]
+	n := s.d.Networks[s.aliasLocked(key)]
 	if n == nil {
 		return nil
 	}
@@ -567,6 +600,16 @@ func (s *Store) Rekey(from, to string) error {
 	defer s.mu.Unlock()
 	src := s.d.Networks[from]
 	if src == nil {
+		// Nothing was kept under from (an alias sent it all to its network
+		// already); still remember where from leads now.
+		if strings.HasPrefix(from, "gw:") && s.d.Networks[to] != nil && s.d.Aliases[from] != to {
+			snap := s.snapshotLocked()
+			if s.d.Aliases == nil {
+				s.d.Aliases = map[string]string{}
+			}
+			s.d.Aliases[from] = to
+			return s.commitLocked(snap, false)
+		}
 		return nil
 	}
 	snap := s.snapshotLocked()
@@ -589,5 +632,13 @@ func (s *Store) Rekey(from, to string) error {
 		}
 	}
 	delete(s.d.Networks, from)
+	// Remembered, so the same gateway key uses this network's list from the
+	// first moment after a restart (see data.Aliases).
+	if strings.HasPrefix(from, "gw:") {
+		if s.d.Aliases == nil {
+			s.d.Aliases = map[string]string{}
+		}
+		s.d.Aliases[from] = to
+	}
 	return s.commitLocked(snap, true)
 }

@@ -1,11 +1,170 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-04
 
+**Installing without a Terminal**
+
+- macOS: AutoDPI now comes as a dmg. Its window shows what to do: drag the app into Applications, open it
+  and press **Install**; your administrator password is asked once. The app is not signed with an Apple
+  developer account, so the first time macOS asks you to allow it under System Settings → Privacy &
+  Security, and the password window may say that Apple could not verify the script. Both are expected.
+- Windows: double-click **AutoDPI Setup** in the folder you extracted. A window opens, the same as the one
+  on macOS, with **Install** and **Try for 5 minutes**. It is an ordinary window in the middle of the
+  screen and on the taskbar, and it stays put while Windows asks for permission. Opened from inside the
+  zip, it says to extract it first.
+- Windows: the black menu window (`AutoDPI.cmd`) is gone. Everything it did is in the AutoDPI window or on
+  the settings page.
+- Windows: AutoDPI is now listed in Settings → Apps, with its own icon, and can be removed from there.
+  Removing asks Yes or No, with No as the default, and ends with a message that it is done. The programs
+  show AutoDPI's icon in Explorer and Task Manager too.
+- Windows: after an install a notification says where the icon is (next to the clock, or under the ^
+  arrow).
+- Windows: a newer AutoDPI downloaded by hand updates the installed one: open **AutoDPI Setup** in the new
+  folder and press **Update**. Your lists and settings stay.
+- macOS: **Try for 5 Minutes**, as on Windows: AutoDPI runs without installing, shows the time left, and
+  puts the network back when it ends.
+- While a trial runs, its card in the window and a strip on the settings page show the time left, with
+  **Install Now** and **Stop the Trial**.
+- Windows: a trial no longer leaves its helper programs or the packet driver behind. The sites it learned
+  are kept for an install.
+- macOS: dragging the app to the Trash used to leave the service running with nothing left to remove it
+  with. AutoDPI now notices within a few minutes and asks whether the service should go too.
+- macOS: a newer AutoDPI put into Applications by hand takes the place of the older one, and offers to
+  update the service when the one that is running is older.
+- macOS: the login item is now called **AutoDPI**. It showed up as "open", with a gear, in Login Items and
+  in the "can run in the background" notice macOS shows after installing.
+
+**The AutoDPI window**
+
+- macOS: opening AutoDPI now opens its menu bar panel by itself, right under the shield (or under the
+  clock when the menu bar hides the shield), with the Install button in it. Until now it only put the
+  shield in the menu bar.
+- Removing AutoDPI, the emergency brake and the support report are in the power button's menu. Removing
+  asks whether to keep your learned lists; the buttons are named for what they do, and Enter means Cancel
+  there. After the brake, the window says it was applied until the service is started again.
+- macOS: when no service runs, the power menu says **Quit AutoDPI**. Before the install, Open Settings and
+  the items that need the service are grayed out.
+- Windows: questions such as "Shut the service down?" now open inside the AutoDPI window. They used to
+  open as a browser box wider than the window, with the Cancel button off the screen.
+- Windows: when GoodbyeDPI or zapret is running, the window says so in red, with a button that stops them
+  (key G of the old menu). The settings page can look for them any time (Maintenance).
+- Windows: when another tool (Psiphon, Ultrasurf, ByeDPI's proxy mode) left the browsers' proxy setting
+  pointing at your own computer, the window now says so and turns it off with one button. No site opens
+  while it is left like that, with AutoDPI or without it. The settings page has the same check
+  (Maintenance).
+- macOS: the same for a system proxy left at `127.0.0.1` (SpoofDPI leaves it so): the menu bar panel says
+  so and turns it off with one button.
+- An installed service that is stopped now reads "Off", not "Unreachable".
+- Windows: the window opens above the clock wherever it is opened from, and its buttons work on the first
+  click.
+- Windows: opening AutoDPI twice quickly no longer closes the window it had just opened.
+
+**The icon**
+
+- macOS: the menu bar icon is now plain, like macOS's own icons. Its shape tells the state: a filled shield
+  while AutoDPI works, a pause sign while it is paused, an outline or a slashed sign when it does not
+  work. If you liked the colored shield, turn on **Colored menu bar icon** on the settings page
+  (Options). **Show the state in the menu bar**, next to it, writes "Active", "Paused" and so on beside
+  the icon; it is off unless you turn it on.
+- macOS: **Hide the Icon, Keep Running** in the power menu: the icon leaves and does not come back at
+  login; opening AutoDPI again brings it back. Tick "Bring it back at the next login" if you only want it
+  gone until then. This takes the place of "Quit the Menu Bar App Only", and on Windows of "Close the icon
+  only".
+- Windows: the icon's right-click menu no longer has "Hide the icon" and "Close the icon only"; hiding is
+  in the window's power menu. Before the install it offers nothing that cannot work.
+- A hidden icon, or one you closed, now comes back by itself when AutoDPI runs into an error that lasts
+  more than a few seconds, and goes again once it is fixed. Nothing extra runs for this while all is
+  well.
+- **Try the states** on the settings page (Maintenance): pick a state and the icon, the window and the
+  page show it for 20 seconds. Your traffic is not touched. With Error you can see a hidden icon come
+  back.
+
+**When a site does not open**
+
+- The settings page has **Check a site** (List tab): type a site and AutoDPI tells you right away whether
+  it is blocked on your network and which engine opens it, or that the server itself does not answer. A
+  blocked site can be added to the list from there, and **Measure in detail** tries each technique. Until
+  now only the command line could do this.
+- **Run the checks** (Maintenance) lists what AutoDPI looked over and what is wrong.
+- **Did not open**, on the List tab, lists the sites AutoDPI tried and could not open. Before, a site that
+  did not open left no trace anywhere you could see.
+- When your internet connection itself stops answering, AutoDPI now says so next to its state. Until now
+  it went on showing "Active" while nothing opened, which looked as if AutoDPI had cut the connection.
+- With the cable out or Wi-Fi gone for a moment, the window now says "Offline" instead of "Active", and
+  sites that fail meanwhile are not put under **Did not open**.
+- The line next to the state and the recent events are in Turkish when the app is. They were English
+  everywhere, and some were written for a log; they now say what you need to know ("the DNS servers
+  cannot be reached from this network").
+
+**New settings**
+
+- **Sites to leave alone.** Connections to the sites you put here go out untouched: AutoDPI does not step
+  in and never lists them. For a site or program that does not work properly while AutoDPI is on (a
+  bank, a school portal, a game); before, the only way out was to pause everything.
+- **DNS servers.** You can now choose on the settings page which servers names are asked of. It was
+  possible only by editing the settings file.
+
+**Support report**
+
+- A support report, on macOS as on Windows: Maintenance → **Create a support report**, or the power
+  button's menu. One zip file on your desktop with the state, the checks, the list and the log; your
+  user name is left out of it. Nothing is sent anywhere. Look inside before sharing: it names the sites
+  you opened.
+- Windows: the report also has Windows' own DNS and proxy settings, the service's records and what
+  Defender did with AutoDPI's files, as the old menu's report did.
+
+**Privacy**
+
+- macOS: the log and the copy of the list the capture reads can now be read by administrators only. They
+  name sites you opened, and every account on the computer could read them.
+- macOS: "Remove and Delete Everything" now also deletes the logs and the menu bar app. A plain "Remove"
+  keeps them, as it keeps the learned lists.
+- The README says what AutoDPI changes and keeps on your computer, what leaves it, and how to check a
+  download.
+
+**Fixes**
+
+- Some listed sites still did not open: Discord was one (issue #2). When a site asks the browser to start
+  its secure connection over with another kind of key, which happens more and more often, the second
+  start went out without AutoDPI's disguise and the network cut it. That one is now disguised as well,
+  by both engines that do it (tlsrec and ciadpi). The changes are to sing-box and byedpi, two of the
+  programs inside AutoDPI; each is kept as a separate file in the source, so you can read exactly what
+  was changed, and each was offered to its authors.
+- Windows: ciadpi is now built from byedpi's source, as on macOS, instead of taken from byedpi's
+  ready-made download, so that it carries the change above.
+- The third engine, tlsspoof, sent its decoy in a way DPI boxes saw through, so it opened nothing. It now
+  sends it in a way they fall for, so when the first two engines fail there is still a third.
+- When the tlsspoof engine cannot send its decoy on your computer (on Windows, when its driver cannot be
+  loaded), the measurement of a site and the log now say so and why.
+- If ciadpi, one of the helper programs, was not running (an antivirus had taken its file, for instance),
+  every site listed for it stopped opening while the state said "Active". Those sites now go through
+  the other engines until it is back, and the state line says so.
+- Windows: saving the settings or pressing Restart now restarts the service in a moment. It used to be
+  down for ten seconds each time, and Windows recorded every restart as the service having stopped
+  unexpectedly.
+- On a slow connection, such as a phone's hotspot during a download, AutoDPI no longer switches itself
+  off for a few minutes: its own connection check gives a slow line more time.
+- When the provider of a network could not be found right after a start, AutoDPI gave up after four
+  minutes and kept that network's list apart until the next restart. It now keeps trying every few
+  minutes.
+- After a restart, a network AutoDPI has seen before uses its list from the first moment, not once its
+  provider has been looked up again.
+- After the language is changed in the settings, the window now shows the new one throughout. Set back
+  to the system's language, it stayed half in one, half in the other.
+- The settings page no longer accepts a decoy name such as "4" that is not a host name.
+- A mistake in a hand-edited settings file put every setting back to its default without a word. The
+  state line now says that the file could not be read.
+- With DNS servers other than the built-in ones, AutoDPI could not tell which network it was on, and what
+  it learned stayed with the router instead of the internet provider.
+- The emergency brake is now kept with the installed service; it used to exist only in the folder you
+  downloaded. On Windows the brake and removing AutoDPI now also unload the packet driver AutoDPI loaded.
+- macOS: after the emergency brake, **Start the service** works again. It used to find nothing to start
+  until the next restart of the computer.
+- Windows: after the emergency brake, a service started again restarts itself after a crash, as before.
+  It used to stay off for good.
 - After an update, the folder you first unpacked AutoDPI into still holds the older version. A support
   report or a network measurement started from that folder no longer tries to put its older helper
-  programs in place of the ones the installed service uses. On Windows that showed as a failed
-  "helper binaries" check with "access denied".
+  programs in place of the ones the installed service uses ("access denied" on Windows).
 
 ## 0.1.2 — 2026-11-24
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,10 @@ func newHarness(t *testing.T) *harness {
 			return map[string]any{"added": true, "domain": r.Domain}, nil
 		case "open-reset":
 			return map[string]any{"removed": 1}, nil
+		case "test":
+			return map[string]any{"host": r.Host, "verdict": "blocked", "engine": "tlsrec"}, nil
+		case "unopened":
+			return []any{map[string]any{"host": "x.com", "count": 2}}, nil
 		case "remove", "pause", "resume":
 			return map[string]any{"ok": true}, nil
 		}
@@ -592,5 +597,160 @@ func TestSaveDropsTheRetiredSetting(t *testing.T) {
 	}
 	if s := string(out); strings.Contains(s, "auto_update") || !strings.Contains(s, `"my_note": "kept"`) || !strings.Contains(s, `"ciadpi_args": "-s 1"`) {
 		t.Fatalf("saved:\n%s", s)
+	}
+}
+
+// The page can ask for what the command line could: look at one site now
+// (`autodpi test`), and which sites did not open.
+func TestCheckASiteAndTheOnesThatDidNotOpen(t *testing.T) {
+	h := newHarness(t)
+	c, b := h.do(t, "POST", "/api/test", `{"host":" Discord.com "}`, nil)
+	if c != 200 || !strings.Contains(b, `"verdict":"blocked"`) || !strings.Contains(b, `"engine":"tlsrec"`) {
+		t.Fatalf("test: %d %s", c, b)
+	}
+	h.mu.Lock()
+	last := h.reqs[len(h.reqs)-1]
+	h.mu.Unlock()
+	if last.Cmd != "test" || last.Host != "Discord.com" || last.All {
+		t.Fatalf("forwarded as %+v", last)
+	}
+	if c, _ := h.do(t, "POST", "/api/test", `{"host":"  "}`, nil); c != 400 {
+		t.Fatalf("an empty host: %d", c)
+	}
+	if c, _ := h.do(t, "POST", "/api/test", `{"host":"a.com","evil":1}`, nil); c != 400 {
+		t.Fatalf("an unknown field: %d", c)
+	}
+	if c, _ := h.do(t, "POST", "/api/test", `{"host":"a.com"}`, map[string]string{"X-Token": ""}); c != 403 {
+		t.Fatalf("without the token: %d", c)
+	}
+	if c, _ := h.do(t, "GET", "/api/test", "", nil); c == 200 {
+		t.Fatal("a GET ran a check")
+	}
+	if c, b := h.do(t, "GET", "/api/unopened", "", nil); c != 200 || !strings.Contains(b, `"host":"x.com"`) {
+		t.Fatalf("unopened: %d %s", c, b)
+	}
+}
+
+// The page can have the support report written where its server is the
+// program that is asked; elsewhere it says so and offers no button.
+func TestTheReportFromThePage(t *testing.T) {
+	h := newHarness(t)
+	if c, b := h.do(t, "GET", "/api/config", "", nil); c != 200 || !strings.Contains(b, `"report":false`) {
+		t.Fatalf("config without a report writer: %d %s", c, b)
+	}
+	if c, _ := h.do(t, "POST", "/api/report", "", nil); c != 404 {
+		t.Fatalf("report without a writer: %d", c)
+	}
+	h.srv.Report = func(context.Context) (string, error) { return "/tmp/x.zip", nil }
+	if c, b := h.do(t, "GET", "/api/config", "", nil); c != 200 || !strings.Contains(b, `"report":true`) {
+		t.Fatalf("config with a report writer: %d %s", c, b)
+	}
+	c, b := h.do(t, "POST", "/api/report", "", nil)
+	if c != 200 || !strings.Contains(b, `"path":"/tmp/x.zip"`) || !strings.Contains(b, `"warning":"`) {
+		t.Fatalf("report: %d %s", c, b)
+	}
+	if c, _ := h.do(t, "POST", "/api/report", "", map[string]string{"X-Token": ""}); c != 403 {
+		t.Fatalf("without the token: %d", c)
+	}
+	h.srv.Report = func(context.Context) (string, error) { return "", os.ErrPermission }
+	if c, _ := h.do(t, "POST", "/api/report", "", nil); c != 500 {
+		t.Fatalf("a report that could not be written: %d", c)
+	}
+}
+
+// The page edits the sites to leave alone and the DNS servers. Both are
+// written the way the service reads them; the built-in servers are no key at
+// all; a page that does not send them (an older tab) changes neither.
+func TestThePageSavesSitesToLeaveAloneAndTheDNSServers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	in := Settings{Engines: []string{"tlsrec"}, SpoofSNI: "www.google.com", RetestHours: 6, HedgeMS: 1200}
+	in.Direct = []string{" .Bank.Example.com", "portal.example.edu"}
+	in.DoH = []string{"9.9.9.9", " 149.112.112.112 ", "9.9.9.9", ""}
+	b, err := MergeConfig(path, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(b)
+	if err != nil {
+		t.Fatalf("the service refuses what the page wrote: %v\n%s", err, b)
+	}
+	if fmt.Sprint(c.DirectDomains) != "[bank.example.com portal.example.edu]" || fmt.Sprint(c.DoHServers) != "[9.9.9.9 149.112.112.112]" {
+		t.Fatalf("read back: direct %v, doh %v", c.DirectDomains, c.DoHServers)
+	}
+
+	// The built-in servers and no sites: neither key is written.
+	in.Direct, in.DoH = nil, []string{"1.1.1.1", "1.0.0.1"}
+	if b, err = MergeConfig(path, in); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "doh_servers") || strings.Contains(string(b), "direct_domains") {
+		t.Fatalf("keys written for the defaults:\n%s", b)
+	}
+
+	// Refused: a public suffix, something that is no address.
+	in.Direct = []string{"com.tr"}
+	if _, err = MergeConfig(path, in); err == nil {
+		t.Fatal("a public suffix was accepted as a site to leave alone")
+	}
+	in.Direct, in.DoH = nil, []string{"dns.google"}
+	if _, err = MergeConfig(path, in); err == nil {
+		t.Fatal("a name was accepted as a DNS server (addresses only)")
+	}
+
+	// Over the page: an older tab that sends neither key keeps the file's.
+	h := newHarness(t)
+	os.WriteFile(h.cfg, []byte(`{"direct_domains":["bank.example.com"],"doh_servers":["9.9.9.9"]}`), 0o644)
+	if c, b := h.do(t, "GET", "/api/config", "", nil); c != 200 || !strings.Contains(b, `"direct_domains":["bank.example.com"]`) || !strings.Contains(b, `"doh_servers":["9.9.9.9"]`) {
+		t.Fatalf("get: %d %s", c, b)
+	}
+	old := `{"engines":["tlsrec","ciadpi","tlsspoof"],"spoof_sni":"www.google.com","dns_takeover":true,"block_quic":true,"retest_hours":3,"hedge_ms":1200}`
+	if c, b := h.do(t, "POST", "/api/config", old, nil); c != 200 {
+		t.Fatalf("put: %d %s", c, b)
+	}
+	if !strings.Contains(string(h.saved), `"bank.example.com"`) || !strings.Contains(string(h.saved), `"9.9.9.9"`) {
+		t.Fatalf("an older page's save lost the keys:\n%s", h.saved)
+	}
+	now := `{"engines":["tlsrec","ciadpi","tlsspoof"],"spoof_sni":"www.google.com","dns_takeover":true,"block_quic":true,"retest_hours":3,"hedge_ms":1200,"direct_domains":[],"doh_servers":[]}`
+	if c, b := h.do(t, "POST", "/api/config", now, nil); c != 200 {
+		t.Fatalf("put: %d %s", c, b)
+	}
+	if strings.Contains(string(h.saved), "bank.example.com") || strings.Contains(string(h.saved), "9.9.9.9") {
+		t.Fatalf("emptied on the page, still in the file:\n%s", h.saved)
+	}
+}
+
+// The checks and the measurement were command-line only; the page has them
+// where its server is the program that can run them.
+func TestTheChecksAndTheMeasurementFromThePage(t *testing.T) {
+	h := newHarness(t)
+	if c, b := h.do(t, "GET", "/api/config", "", nil); c != 200 || !strings.Contains(b, `"doctor":false`) || !strings.Contains(b, `"lab":false`) {
+		t.Fatalf("config: %d %s", c, b)
+	}
+	if c, _ := h.do(t, "POST", "/api/doctor", "", nil); c != 404 {
+		t.Fatalf("doctor without a runner: %d", c)
+	}
+	if c, _ := h.do(t, "POST", "/api/lab", `{"host":"a.com"}`, nil); c != 404 {
+		t.Fatalf("lab without a runner: %d", c)
+	}
+	h.srv.Doctor = func() []Check {
+		return []Check{{Name: "helper binaries", OK: true, Detail: "embedded"}, {Name: "another tunnel", Detail: "utun4"}}
+	}
+	var asked string
+	h.srv.Lab = func(_ context.Context, host string) (string, error) { asked = host; return "table\n", nil }
+	c, b := h.do(t, "POST", "/api/doctor", "", nil)
+	if c != 200 || !strings.Contains(b, `"name":"helper binaries"`) || !strings.Contains(b, `"ok":true`) || !strings.Contains(b, `"detail":"utun4"`) {
+		t.Fatalf("doctor: %d %s", c, b)
+	}
+	c, b = h.do(t, "POST", "/api/lab", `{"host":" Sub.Example.COM "}`, nil)
+	if c != 200 || asked != "sub.example.com" || !strings.Contains(b, `"output":"table\n"`) {
+		t.Fatalf("lab: %d %s (asked %q)", c, b, asked)
+	}
+	for _, bad := range []string{`{"host":""}`, `{"host":"not a host"}`, `{"host":"a.com; rm -rf /"}`, `{"host":"--force"}`} {
+		if c, _ := h.do(t, "POST", "/api/lab", bad, nil); c != 400 {
+			t.Errorf("lab %s: %d, want 400", bad, c)
+		}
+	}
+	if c, _ := h.do(t, "POST", "/api/lab", `{"host":"a.com"}`, map[string]string{"X-Token": ""}); c != 403 {
+		t.Fatalf("lab without the token: %d", c)
 	}
 }

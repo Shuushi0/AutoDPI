@@ -456,8 +456,14 @@ func TestA3NetChangeRekeysOnlySameAttachment(t *testing.T) {
 	if _, ok := a3entry(d, "learned.com"); !ok {
 		t.Fatal("entry lost on rekey")
 	}
-	if len(d.st.List("gw:abc")) != 0 {
-		t.Fatal("provisional network still present")
+	for _, n := range d.st.Networks() {
+		if n.Key == "gw:abc" {
+			t.Fatal("provisional network still present")
+		}
+	}
+	// The gateway key now stands for the identified network (store aliases).
+	if d.st.Resolve("gw:abc") != a3net {
+		t.Fatal("no alias to the identified network")
 	}
 }
 

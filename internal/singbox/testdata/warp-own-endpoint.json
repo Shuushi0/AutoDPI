@@ -130,7 +130,7 @@
     }
   ],
   "log": {
-    "level": "fatal",
+    "level": "error",
     "timestamp": true
   },
   "outbounds": [

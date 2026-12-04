@@ -50,3 +50,6 @@ func ProcessRunning(name string) bool {
 // on the same packets. None is known on macOS: the tools there are proxies,
 // not packet rewriters.
 func ConflictingTool() (string, bool) { return "", false }
+
+// KillConflictingTools has nothing to end on macOS (see ConflictingTool).
+func KillConflictingTools() []string { return nil }

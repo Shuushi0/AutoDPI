@@ -142,3 +142,34 @@ func TestRetiredCleanDaysIsIgnoredWithAWarning(t *testing.T) {
 		t.Fatalf("warning without the key: %v", c.Warnings)
 	}
 }
+
+// direct_domains: sites AutoDPI leaves alone. Read the way they are matched
+// (lower case, no leading dot), and refused when they are no site's name.
+func TestSitesToLeaveAlone(t *testing.T) {
+	c, err := Parse([]byte(`{"direct_domains": [" .Bank.Example.COM ", "portal.example.edu"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.DirectDomains) != 2 || c.DirectDomains[0] != "bank.example.com" || c.DirectDomains[1] != "portal.example.edu" {
+		t.Fatalf("read as %q", c.DirectDomains)
+	}
+	if len(Default().DirectDomains) != 0 {
+		t.Fatal("a fresh install leaves sites alone")
+	}
+	for _, bad := range []string{`["localhost"]`, `["a b.com"]`, `[""]`, `["exa$mple.com"]`} {
+		if _, err := Parse([]byte(`{"direct_domains": ` + bad + `}`)); err == nil {
+			t.Errorf("direct_domains %s was accepted", bad)
+		}
+	}
+	// What the page refuses on top: a whole public suffix.
+	for _, ok := range []string{"bank.example.com", "garanti.com.tr", ".okul.edu.tr"} {
+		if err := CheckDirectDomain(ok); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"com", "com.tr", "edu.tr", "co.uk", "not a name", ""} {
+		if err := CheckDirectDomain(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

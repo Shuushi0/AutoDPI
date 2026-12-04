@@ -28,12 +28,13 @@ import (
 // page cannot edit. The caller keeps the old file (Unusable, KeepOld).
 func MergeConfig(path string, in Settings) ([]byte, error) {
 	raw := map[string]json.RawMessage{}
-	var had []string // the local_domains the file already holds
+	var had []string       // the local_domains the file already holds
+	var hadDirect []string // and its direct_domains
 	if b, err := os.ReadFile(path); err == nil {
 		if cur, perr := config.Parse(b); perr != nil || json.Unmarshal(b, &raw) != nil {
 			raw = map[string]json.RawMessage{}
 		} else {
-			had = cur.LocalDomains
+			had, hadDirect = cur.LocalDomains, cur.DirectDomains
 		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
@@ -45,7 +46,12 @@ func MergeConfig(path string, in Settings) ([]byte, error) {
 		b, _ := json.Marshal(v)
 		raw[k] = b
 	}
-	in.SpoofSNI = strings.TrimSpace(in.SpoofSNI)
+	in.SpoofSNI = strings.TrimSuffix(strings.TrimSpace(in.SpoofSNI), ".")
+	// Refused here, with a reason: loading quietly puts the default in the
+	// place of a name like "4", so the page said "saved" and the file kept it.
+	if in.SpoofSNI != "" && !config.ValidSNI(in.SpoofSNI) {
+		return nil, fmt.Errorf(i18n.T("sahte SNI %q bir alan adı değil (ör. www.google.com)", "the decoy SNI %q is not a host name (for example www.google.com)"), in.SpoofSNI)
+	}
 	set("engines", in.Engines)
 	set("spoof_sni", in.SpoofSNI)
 	set("dns_takeover", in.DNSTakeover)
@@ -68,6 +74,32 @@ func MergeConfig(path string, in Settings) ([]byte, error) {
 	}
 	set("retest_hours", in.RetestHours)
 	set("hedge_ms", in.HedgeMS)
+	for i, d := range in.Direct {
+		in.Direct[i] = config.NormalizeSuffix(d)
+		if !slices.Contains(hadDirect, in.Direct[i]) { // one the file already had stays theirs
+			if err := config.CheckDirectDomain(in.Direct[i]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(in.Direct) == 0 {
+		delete(raw, "direct_domains")
+	} else {
+		set("direct_domains", in.Direct)
+	}
+	// The DNS servers: none given means the built-in ones, which is no key
+	// at all (so a later version's defaults apply).
+	var doh []string
+	for _, h := range in.DoH {
+		if h = strings.TrimSpace(h); h != "" && !slices.Contains(doh, h) {
+			doh = append(doh, h)
+		}
+	}
+	if len(doh) == 0 || slices.Equal(doh, config.Default().DoHServers) {
+		delete(raw, "doh_servers")
+	} else {
+		set("doh_servers", doh)
+	}
 	for k := range raw {
 		if config.Retired(k) {
 			delete(raw, k) // a setting of an earlier version that nothing reads any more

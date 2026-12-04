@@ -15,6 +15,10 @@ type Rotating struct {
 	size int64
 }
 
+// The log names the sites that were repaired and the ones that did not open:
+// what its owner visits. It is for the machine's administrators, not for
+// every account on it (it was world-readable until 0.1.2; see Private).
+
 // Open appends to path, keeping at most one previous generation (path.1).
 func Open(path string, max int64) (*Rotating, error) {
 	r := &Rotating{path: path, max: max}
@@ -25,10 +29,11 @@ func Open(path string, max int64) (*Rotating, error) {
 }
 
 func (r *Rotating) open() error {
-	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(r.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o640)
 	if err != nil {
 		return err
 	}
+	Private(r.path) // one that was there already, too
 	fi, err := f.Stat()
 	if err != nil {
 		f.Close()

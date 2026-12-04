@@ -62,11 +62,33 @@ export GOENV=off GOFIPS140=off GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0
 # A replace line is a build of something else under this version's name.
 ! grep -Eq '^[[:space:]]*replace[[:space:](]' go.mod || { echo "tools/singbox/go.mod has a replace line: not building" >&2; exit 1; }
 go mod verify >&2
+
+# AutoDPI's own changes to sing-box are the files in patches/, each one
+# explained at its top. The build runs in a copy of this folder whose vendor/
+# holds the sources `go mod verify` has just checked, with the patches applied
+# there: the modules stay the pinned ones (no replace line, nothing read from
+# anywhere else), and a patch that no longer applies stops the build.
+# `sing-box version` names them (Patches:).
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cp go.mod go.sum main.go "$work/"
+here=$PWD
+cd "$work"
+go mod vendor
+patched=""
+for p in "$here"/patches/*.patch; do
+    [ -e "$p" ] || continue
+    git apply --directory=vendor/github.com/sagernet/sing-box --exclude='*_test.go' "$p" ||
+        { echo "${p#"$here"/} does not apply to sing-box $VERSION" >&2; exit 1; }
+    patched+="${patched:+,}$(basename "$p" .patch)"
+done
+
 # The godebug defaults are the official release's (see release/LDFLAGS).
-go build -trimpath -buildvcs=false -tags "$TAGS" \
-    -ldflags "-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=$VERSION -X runtime.godebugDefault=multipathtcp=0,tlssha1=1" \
+go build -mod=vendor -trimpath -buildvcs=false -tags "$TAGS" \
+    -ldflags "-s -w -buildid= -X github.com/sagernet/sing-box/constant.Version=$VERSION -X main.patches=$patched -X runtime.godebugDefault=multipathtcp=0,tlssha1=1" \
     -o "$OUT" .
-echo "built sing-box $VERSION ($GOOS_/$GOARCH_, tags: ${TAGS:-none}) -> $OUT" >&2
+echo "built sing-box $VERSION ($GOOS_/$GOARCH_, tags: ${TAGS:-none}, patches: ${patched:-none}) -> $OUT" >&2
+cd "$here"
 
 # The bits themselves are pinned. The build is reproducible (same source, same
 # Go, same flags give the same file), so anything that changes the result is

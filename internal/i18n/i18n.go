@@ -9,6 +9,8 @@ package i18n
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ var (
 	mu       sync.Mutex
 	resolved bool
 	turkish  bool
+	known    bool // turkish holds an earlier choice (Reload keeps it when the settings cannot be read)
 )
 
 // T returns tr when the language is Turkish and en otherwise.
@@ -35,7 +38,8 @@ func Turkish() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	if !resolved {
-		turkish, resolved = resolve(), true
+		turkish, resolved = resolve(turkish, known), true
+		known = true
 	}
 	return turkish
 }
@@ -69,11 +73,18 @@ func Normalize(tag string) string {
 	return ""
 }
 
-func resolve() bool {
+func resolve(prev, hadPrev bool) bool {
 	if l := Normalize(os.Getenv("AUTODPI_LANG")); l != "" {
 		return l == "tr"
 	}
-	if l := Configured(); l != "" {
+	l, ok := configured()
+	// A file read in the middle of a save, or one this user may not read,
+	// says nothing about the language: the earlier choice stands. Falling
+	// back to the system's made an open window switch language and back.
+	if !ok && hadPrev {
+		return prev
+	}
+	if l != "" {
 		return l == "tr"
 	}
 	return System() == "tr"
@@ -82,17 +93,27 @@ func resolve() bool {
 // Configured returns the language config.json sets ("tr", "en"), or "" for
 // the system's.
 func Configured() string {
+	l, _ := configured()
+	return l
+}
+
+// configured is Configured, with ok false when the file is there but could
+// not be read or parsed (as against missing: the system's language then).
+func configured() (lang string, ok bool) {
 	b, err := os.ReadFile(paths.Default().Config)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", true
+	}
 	if err != nil {
-		return ""
+		return "", false
 	}
 	var c struct {
 		Language string `json:"language"`
 	}
 	if json.Unmarshal(b, &c) != nil {
-		return ""
+		return "", false
 	}
-	return Normalize(c.Language)
+	return Normalize(c.Language), true
 }
 
 // System is the system's language, "tr" or "en", whatever the settings say.

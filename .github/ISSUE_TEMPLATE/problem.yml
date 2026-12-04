@@ -1,0 +1,75 @@
+name: A problem / Bir sorun
+description: A site does not open, the internet stops, the app misbehaves. / Site açılmıyor, internet kesiliyor, uygulama düzgün çalışmıyor.
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not attach a support report or a log here.** They name the sites you opened, and issues are public. Say that you have one; it will be asked for in private.
+
+        **Buraya destek raporu ya da günlük eklemeyin.** Bunlar açtığınız sitelerin adlarını içerir ve sorunlar herkese açıktır. Elinizde olduğunu yazın; sizden özel olarak istenir.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / Ne oldu?
+      description: What you did, what you expected, what happened instead. / Ne yaptınız, ne bekliyordunuz, ne oldu.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AutoDPI version / AutoDPI sürümü
+      description: "The version line in the app. / Uygulamadaki sürüm satırı."
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System / Sistem
+      options:
+        - macOS
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network / Ağ
+      description: No need to name your provider. / Sağlayıcınızın adını yazmanız gerekmez.
+      options:
+        - Home / Ev
+        - Mobile hotspot / Telefon hotspot'u
+        - Dormitory / Yurt
+        - School or campus / Okul ya da kampüs
+        - Work / İş
+        - Public Wi-Fi / Herkese açık Wi-Fi
+        - Other / Başka
+    validations:
+      required: true
+  - type: input
+    id: state
+    attributes:
+      label: What does the state line say? / Durum satırı ne diyor?
+      description: 'The text next to "Active", "Standby"… in the app or `autodpi status`. / Uygulamada ya da `autodpi status` çıktısında "Aktif", "Beklemede"… yanındaki yazı.'
+  - type: textarea
+    id: check
+    attributes:
+      label: Result of "Check a site" / "Siteyi denetle" sonucu
+      description: Settings page → List → Check a site. Leave the site's name out if you prefer. / Ayar sayfası → Liste → Siteyi denetle. İsterseniz sitenin adını yazmayın.
+  - type: checkboxes
+    id: other
+    attributes:
+      label: Also running / Ayrıca çalışan
+      options:
+        - label: A VPN (WARP or another) / Bir VPN (WARP ya da başkası)
+        - label: GoodbyeDPI, zapret, SpoofDPI or a similar tool / GoodbyeDPI, zapret, SpoofDPI ya da benzeri
+        - label: An antivirus other than the system's own / Sistemin kendisininki dışında bir antivirüs
+        - label: A DNS filter or changer (AdGuard, NextDNS, Pi-hole…) / DNS süzgeci ya da değiştirici
+  - type: checkboxes
+    id: report
+    attributes:
+      label: Support report / Destek raporu
+      options:
+        - label: I have a support report and can send it in private. / Destek raporum var, özel olarak gönderebilirim.

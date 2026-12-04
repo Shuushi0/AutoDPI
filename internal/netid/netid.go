@@ -233,8 +233,19 @@ func (m *Monitor) notify(old, cur Info) {
 // be the other network's AS, which the cache would keep under prov's
 // fingerprint until a restart; it is dropped and asked again while prov's
 // attachment stays current.
+//
+// It does not give up while prov's attachment stays: after the quick tries
+// it asks every five minutes. It used to stop after about four minutes, and
+// a network whose lookups failed that long right after a restart kept its
+// gateway key until the next one (seen on Windows: "looking up the AS" for
+// good, and a list learned under the wrong key).
 func (m *Monitor) resolve(ctx context.Context, fp string, epoch uint64, prov Info) {
-	for _, wait := range []time.Duration{0, 2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute} {
+	waits := []time.Duration{0, 2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute}
+	for try := 0; ; try++ {
+		wait := 5 * time.Minute
+		if try < len(waits) {
+			wait = waits[try]
+		}
 		select {
 		case <-time.After(wait):
 		case <-ctx.Done():
@@ -250,7 +261,11 @@ func (m *Monitor) resolve(ctx context.Context, fp string, epoch uint64, prov Inf
 		asn, name, err := m.lookupASN(lctx)
 		cancel()
 		if err != nil {
-			m.logger().Debug("asn lookup failed", "err", err)
+			if try == 2 || try == len(waits) { // said once early and once when the slow tries begin, not every time
+				m.logger().Info("asn lookup failed", "tries", try+1, "err", err)
+			} else {
+				m.logger().Debug("asn lookup failed", "err", err)
+			}
 			continue
 		}
 		info := prov

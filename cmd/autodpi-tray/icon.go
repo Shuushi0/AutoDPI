@@ -43,6 +43,17 @@ var looks = map[string]look{
 // image serves the small-icon size when the shell asks for it directly.
 var iconSizes = []int{16, 32, 48, 64}
 
+// appIcon is the programs' own icon (Explorer, the taskbar, Settings > Apps):
+// the shield in its "active" color, up to the 256 px Explorer shows for large
+// icons. scripts/build-windows.sh puts it into the .exe files.
+func appIcon() []byte {
+	var imgs []*image.NRGBA
+	for _, n := range []int{16, 20, 24, 32, 40, 48, 64, 256} {
+		imgs = append(imgs, drawShield(n, looks["active"]))
+	}
+	return encodeICO(imgs)
+}
+
 // trayIcon returns the .ico for a daemon state ("unreachable" when the
 // service does not answer).
 func trayIcon(state string) []byte {

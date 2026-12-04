@@ -47,3 +47,37 @@ func TestChoiceOrder(t *testing.T) {
 	}
 	Reload()
 }
+
+// A settings file caught in the middle of a save (or unreadable) keeps the
+// language chosen before: falling back to the system's made an open window
+// switch language and back.
+func TestUnreadableSettingsKeepTheChoice(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("AUTODPI_HOME", home)
+	t.Setenv("AUTODPI_LANG", "")
+	cfg := filepath.Join(home, "config.json")
+	want := System() != "tr" // the language the system does not give
+	lang := map[bool]string{true: "tr", false: "en"}[want]
+	if err := os.WriteFile(cfg, []byte(`{"language":"`+lang+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	Reload()
+	if Turkish() != want {
+		t.Fatal("config.json language not used")
+	}
+	if err := os.WriteFile(cfg, []byte(`{"langu`), 0o644); err != nil { // half written
+		t.Fatal(err)
+	}
+	Reload()
+	if Turkish() != want {
+		t.Fatal("a half-written file switched the language")
+	}
+	if err := os.Remove(cfg); err != nil {
+		t.Fatal(err)
+	}
+	Reload()
+	if Turkish() != (System() == "tr") {
+		t.Fatal("no file: the system's language")
+	}
+	Reload()
+}

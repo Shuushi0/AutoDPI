@@ -108,7 +108,7 @@
     }
   ],
   "log": {
-    "level": "fatal",
+    "level": "error",
     "timestamp": true
   },
   "outbounds": [
@@ -187,7 +187,7 @@
           "tlsspoof-in"
         ],
         "tls_spoof": "www.google.com",
-        "tls_spoof_method": "wrong-sequence"
+        "tls_spoof_method": "wrong-ack"
       },
       {
         "inbound": [
@@ -266,7 +266,7 @@
           "blocked-tlsspoof"
         ],
         "tls_spoof": "www.google.com",
-        "tls_spoof_method": "wrong-sequence"
+        "tls_spoof_method": "wrong-ack"
       },
       {
         "outbound": "direct",

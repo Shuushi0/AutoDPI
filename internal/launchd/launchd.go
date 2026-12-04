@@ -213,6 +213,25 @@ func Uninstall(p paths.Set, purge bool) error {
 		return ErrNotRoot
 	}
 	stopJob()
+	return removeInstalled(p, purge)
+}
+
+// RemoveInstalled removes what Install put down, the learned lists kept, for
+// a service that removes itself (the user threw the app away and said the
+// service should go too: service.WatchApp). The job is not stopped here: it
+// is the caller, on its way out. Bootout unloads it afterwards.
+func RemoveInstalled(p paths.Set) error {
+	if os.Geteuid() != 0 {
+		return ErrNotRoot
+	}
+	return removeInstalled(p, false)
+}
+
+// Bootout unloads the job, which ends its process: the last thing a service
+// that removes itself does.
+func Bootout() { _, _ = launchctl("bootout", target()) }
+
+func removeInstalled(p paths.Set, purge bool) error {
 	// An update waiting to be confirmed ends here, with the copies it kept:
 	// its record would otherwise meet the next install.
 	update.Forget(p)
@@ -225,6 +244,11 @@ func Uninstall(p paths.Set, purge bool) error {
 	}
 	_ = os.Remove(p.Sock)
 	if purge {
+		// The logs name the sites that were opened, as the lists do: purge
+		// means none of that stays.
+		for _, f := range []string{DaemonLog, DaemonLog + ".1", CrashLog} {
+			_ = os.Remove(f)
+		}
 		return os.RemoveAll(p.Support)
 	}
 	_ = os.Remove(p.Installed)

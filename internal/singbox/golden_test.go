@@ -4,9 +4,13 @@ package singbox
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/Shuushi0/AutoDPI/internal/domain"
@@ -51,7 +55,7 @@ func TestConfigurationsAreUnchanged(t *testing.T) {
 	// config.Default): three engines, the QUIC block, ipv4_only, the
 	// gateway as the local resolver, log level fatal.
 	fresh := Options{Engines: engines[:3], ObserverPort: 21080, RuleDir: "/run/autodpi", Tun: true,
-		BlockQUIC: true, IPv4Only: true, LocalDNS: "192.168.1.1", LocalSuffixes: local, LogLevel: "fatal"}
+		BlockQUIC: true, IPv4Only: true, LocalDNS: "192.168.1.1", LocalSuffixes: local, LogLevel: "error"}
 	with := func(f func(o *Options)) Options {
 		o := fresh
 		f(&o)
@@ -201,11 +205,66 @@ func TestRuleSetFilesAreUnchanged(t *testing.T) {
 		if string(got) != c.want {
 			t.Errorf("%s: the rule-set file is\n%s\nwant\n%s", name, got, c.want)
 		}
-		if fi, _ := os.Stat(RuleSetPath(dir, name)); fi.Mode().Perm() != 0o644 {
-			t.Errorf("%s: mode %v", name, fi.Mode().Perm())
+		// The list is what the user visits: not for other accounts. (Windows
+		// has no such bits; there the folder's ACL does it.)
+		if fi, _ := os.Stat(RuleSetPath(dir, name)); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, want 0600", name, fi.Mode().Perm())
 		}
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".*")); len(left) != 0 {
 		t.Errorf("temporary files left behind: %v", left)
+	}
+}
+
+// Sites the user said to leave alone go out untouched: their rule stands
+// before the list, the QUIC refusal and the observer, so a site that is also
+// on the list is still left alone. Without any, the configuration is what
+// the golden files pin.
+func TestSitesToLeaveAloneComeBeforeEverythingThatWouldTouchThem(t *testing.T) {
+	engines := []Engine{{Name: "tlsrec", Kind: TLSRecord, Port: 21081}, {Name: "ciadpi", Kind: Socks, Port: 21082}}
+	o := Options{Engines: engines, ObserverPort: 21080, RuleDir: "/run/autodpi", Tun: true, BlockQUIC: true,
+		IPv4Only: true, LocalDNS: "192.168.1.1", LogLevel: "error", DirectDomains: []string{"bank.example.com", "portal.example.edu"}}
+	b, err := Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Route struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	at := func(pred func(r map[string]any) bool) int {
+		for i, r := range cfg.Route.Rules {
+			if pred(r) {
+				return i
+			}
+		}
+		return -1
+	}
+	direct := at(func(r map[string]any) bool { _, ok := r["domain_suffix"]; return ok })
+	sniff := at(func(r map[string]any) bool { return r["action"] == "sniff" })
+	list := at(func(r map[string]any) bool { _, ok := r["rule_set"]; return ok })
+	observer := at(func(r map[string]any) bool { return r["outbound"] == "observer" })
+	if direct < 0 || sniff < 0 || list < 0 || observer < 0 {
+		t.Fatalf("rules not found: direct %d, sniff %d, list %d, observer %d", direct, sniff, list, observer)
+	}
+	if !(sniff < direct && direct < list && direct < observer) {
+		t.Fatalf("order: sniff %d, direct %d, first list rule %d, observer %d", sniff, direct, list, observer)
+	}
+	r := cfg.Route.Rules[direct]
+	if r["outbound"] != "direct" || fmt.Sprint(r["domain_suffix"]) != "[bank.example.com portal.example.edu]" {
+		t.Fatalf("the rule: %v", r)
+	}
+
+	o.DirectDomains = nil
+	b, err = Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "domain_suffix\": [\n          \"bank") || strings.Contains(string(b), "bank.example.com") {
+		t.Fatal("a rule without any site to leave alone")
 	}
 }

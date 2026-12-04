@@ -34,9 +34,25 @@ func Install(p paths.Set, self string) error { return launchd.Install(p, self) }
 func Uninstall(p paths.Set, purge bool) error {
 	err := launchd.Uninstall(p, purge)
 	if err == nil {
-		_ = os.Remove(agentPath) // the app is no longer opened at login; the app itself stays
+		_ = os.Remove(agentPath) // the app is no longer opened at login
+		if purge {
+			// Purge means nothing of AutoDPI stays: the app that install
+			// put into /Applications goes too (it stays on a plain
+			// uninstall, where the lists are kept for the next install).
+			removeApp()
+		}
 	}
 	return err
+}
+
+// removeApp closes the menu bar app and deletes it. Only the copy install
+// put down (update.AppPath), never one somewhere else.
+func removeApp() {
+	if _, err := os.Stat(update.AppPath); err != nil {
+		return
+	}
+	_ = runApp("/usr/bin/pkill", "-f", "^"+regexp.QuoteMeta(update.AppPath)+"/Contents/MacOS/")
+	_ = os.RemoveAll(update.AppPath)
 }
 
 // agentPath is the launchd agent that opens the menu bar app when a user
@@ -46,32 +62,70 @@ func Uninstall(p paths.Set, purge bool) error {
 // be switched off. A variable so that tests write elsewhere.
 var agentPath = "/Library/LaunchAgents/com.autodpi.menubar.plist"
 
+// The entry runs the app's own program, not `open -g <app>`: macOS names a
+// login item after the program it runs, so with `open` it showed as "open",
+// with a gear, both in Login Items and in the "can run in the background"
+// notice every install brings up. AssociatedBundleIdentifiers ties the entry
+// to the app as well, for the macOS versions that go by it.
 const agentPlist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>Label</key>
 	<string>com.autodpi.menubar</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.autodpi.menubar</string>
+	</array>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/bin/open</string>
-		<string>-g</string>
 		<string>%s</string>
+		<string>--login</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 </dict>
 </plist>
 `
 
+// agentProgram is the program inside the app that the login entry runs.
+func agentProgram() string {
+	return filepath.Join(update.AppPath, "Contents", "MacOS", "AutoDPI")
+}
+
+// agentXML is the login entry as this version writes it.
+func agentXML() []byte {
+	esc := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(agentProgram())
+	return []byte(fmt.Sprintf(agentPlist, esc))
+}
+
+// agentIsOld reports an entry an earlier version wrote: it opened the app
+// with /usr/bin/open (see agentPlist). Anything else, the user's own edit
+// included, is left as it is.
+func agentIsOld(b []byte) bool {
+	s := string(b)
+	return strings.Contains(s, "<string>com.autodpi.menubar</string>") &&
+		strings.Contains(s, "<string>/usr/bin/open</string>")
+}
+
 // EnsureLoginAgent gives an install that predates the login agent one, once:
 // a copy that updated itself never ran `install` again. The mark keeps it to
 // that one time, so an agent the user removed stays removed.
+//
+// An entry an earlier version wrote is brought up to date at every start,
+// mark or not: a copy that updated itself kept the one that showed as "open".
 func EnsureLoginAgent(p paths.Set) {
 	if os.Geteuid() != 0 || !p.System || p.Support == "" {
 		return
+	}
+	if b, err := os.ReadFile(agentPath); err == nil && agentIsOld(b) {
+		if _, err := os.Stat(agentProgram()); err == nil { // not for an app that is gone
+			installAgent()
+		}
 	}
 	mark := filepath.Join(p.Support, ".login-agent")
 	if _, err := os.Stat(mark); err == nil {
@@ -103,8 +157,7 @@ func installAgent() {
 	if os.Geteuid() != 0 {
 		return
 	}
-	xml := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(update.AppPath)
-	if err := fsx.WriteFile(agentPath, []byte(fmt.Sprintf(agentPlist, xml)), 0o644); err != nil {
+	if err := fsx.WriteFile(agentPath, agentXML(), 0o644); err != nil {
 		return
 	}
 	_ = os.Chown(agentPath, 0, 0)
@@ -131,6 +184,55 @@ func InstallTray(p paths.Set, self string) error {
 		restartApp(uid, user)
 	}
 	return nil
+}
+
+// InstallAppFrom is InstallTray for an install the app itself started (its
+// Install button): app is the bundle that asked, uid the user it runs as.
+// The app carries the program inside it, so there is nothing "next to self".
+//
+// An app that already sits in /Applications (dragged there from the disk
+// image) only gets its login entry: it is the copy that is running and
+// asking. One opened from anywhere else (the disk image itself, Downloads)
+// is put into /Applications and opened from there for that user; the copy
+// that asked closes itself.
+func InstallAppFrom(p paths.Set, app string, uid int) error {
+	app = filepath.Clean(app)
+	if fi, err := os.Stat(filepath.Join(app, "Contents", "MacOS")); err != nil || !fi.IsDir() || filepath.Ext(app) != ".app" {
+		return fmt.Errorf(i18n.T("%s bir uygulama paketi değil", "%s is not an app bundle"), app)
+	}
+	if same, _ := sameFile(app, update.AppPath); same {
+		installAgent()
+		return nil
+	}
+	if err := update.ReplaceTree(app, update.AppPath); err != nil {
+		return err
+	}
+	installAgent()
+	// A second copy beside the installed one ("AutoDPI 2.app", from Finder's
+	// "Keep Both") has done its work: left there, there would be two
+	// AutoDPIs in Applications from now on, one of which is the old name.
+	if filepath.Dir(app) == filepath.Dir(update.AppPath) && strings.HasPrefix(filepath.Base(app), "AutoDPI") {
+		_ = os.RemoveAll(app)
+	}
+	if uid > 0 {
+		update.ChownTree(update.AppPath, uid) // theirs to delete, like a dragged copy
+		restartApp(uid, "#"+strconv.Itoa(uid))
+	}
+	return nil
+}
+
+// sameFile reports whether two paths are the same place (also through a
+// link, or written differently).
+func sameFile(a, b string) (bool, error) {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(fa, fb), nil
 }
 
 // TrayInstalledText is what install says once the app is in place.
@@ -168,7 +270,10 @@ func restartApp(uid int, user string) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	_ = runApp("/bin/launchctl", "asuser", strconv.Itoa(uid), "/usr/bin/sudo", "-u", user, "/usr/bin/open", update.AppPath)
+	// --takeover: the copy that asked for the install may still be running
+	// (from the disk image, say) and quits in a moment; the new one waits
+	// for it instead of handing over to it (see the app's main.swift).
+	_ = runApp("/bin/launchctl", "asuser", strconv.Itoa(uid), "/usr/bin/sudo", "-u", user, "/usr/bin/open", update.AppPath, "--args", "--takeover")
 }
 
 // Describe returns the job's state, "" when it is not installed.
@@ -204,3 +309,26 @@ func Supervised() bool { return os.Getenv("XPC_SERVICE_NAME") == paths.Label }
 // Run runs the daemon body. launchd needs nothing special: it signals the
 // process, which ends ctx.
 func Run(ctx context.Context, body func(context.Context) error) error { return body(ctx) }
+
+// AfterTrial cleans up after a trial run (the app's "Try for 5 minutes") of
+// a copy that was never installed: the helpers it unpacked and its run
+// directory. The learned list stays for a later install, as on Windows.
+// With AutoDPI installed meanwhile nothing is touched.
+func AfterTrial(p paths.Set) {
+	if Describe() != "" {
+		return
+	}
+	_ = os.RemoveAll(p.Bin)
+	_ = os.RemoveAll(p.Run)
+	_ = os.Remove(p.Support) // only when nothing else is in it
+}
+
+// IsRestart is Windows': launchd restarts the job itself after the exit.
+var IsRestart func(error) bool
+
+// RestartService is Windows' helper; launchd needs none.
+func RestartService() error { return nil }
+
+// StopConflicts has nothing to stop on macOS: the DPI tools there are
+// proxies and do not get in the way (sysx.ConflictingTool).
+func StopConflicts() ([]string, error) { return nil, nil }

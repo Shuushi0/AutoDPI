@@ -232,8 +232,21 @@ func TestA3RekeyBasics(t *testing.T) {
 		t.Fatalf("%+v %v", e, ok)
 	}
 	r := a3reopen(t, p)
-	if _, ok := a3has(r, "asn:1", "foo.net"); !ok || len(r.List("gw:x")) != 0 {
+	if _, ok := a3has(r, "asn:1", "foo.net"); !ok || len(r.Networks()) != 1 {
 		t.Fatal("rekey not persisted")
+	}
+	// The gateway key now stands for the AS network, also after a restart:
+	// its list is used at once and nothing is learned apart under it.
+	if r.Resolve("gw:x") != "asn:1" {
+		t.Fatalf("alias lost: %q", r.Resolve("gw:x"))
+	}
+	if _, ok := a3has(r, "gw:x", "foo.net"); !ok {
+		t.Fatal("the gateway key does not see the AS network's list")
+	}
+	_, _ = r.Touch("gw:x", "Wi-Fi via 10.0.0.1")
+	_, _ = r.Add("gw:x", Entry{Domain: "bar.net", Source: SourceAuto, Engine: "tlsrec"})
+	if got := r.Networks(); len(got) != 1 || got[0].Key != "asn:1" || got[0].Label != "wifi" {
+		t.Fatalf("learned apart or renamed under the gateway key: %+v", got)
 	}
 }
 

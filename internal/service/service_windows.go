@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,9 @@ func Install(p paths.Set, self string) error {
 	if err := prepareRoot(p); err != nil {
 		return err
 	}
+	// The copy an earlier removal set aside (removeOrDefer) waits for a
+	// reboot; nothing runs it any more, so it can go now.
+	_ = os.Remove(p.Installed + asideSuffix)
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf(i18n.T("hizmet yöneticisine bağlanılamadı: %w", "service manager: %w"), err)
@@ -152,9 +156,29 @@ func Install(p paths.Set, self string) error {
 // written by InstallTray and updates do not touch it.
 func EnsureLoginAgent(paths.Set) {}
 
-// RefreshJob is macOS's (the launchd property list); the service entry on
-// Windows holds nothing an update changes.
-func RefreshJob(paths.Set) {}
+// RefreshJob runs when the service starts. On Windows it brings the Apps
+// entry up to date (it shows the version, and an update replaces the
+// programs without an install) and puts the restart-after-a-crash setting
+// back: the emergency brake turns it off so that the stopped service stays
+// stopped, and "Start the service" afterwards used to leave it off for good.
+func RefreshJob(p paths.Set) {
+	RefreshApp(p)
+	if m, err := mgr.Connect(); err == nil {
+		if s, err := m.OpenService(paths.ServiceName); err == nil {
+			_ = setRecovery(s)
+			s.Close()
+		}
+		m.Disconnect()
+	}
+}
+
+// WatchApp and RemoveSelf are macOS's (an app thrown into the Trash leaves
+// its service behind there); on Windows the tray app is installed with the
+// service and removed with it.
+func WatchApp(ctx context.Context, _ paths.Set, _ *slog.Logger) bool { <-ctx.Done(); return false }
+
+// RemoveSelf: see WatchApp.
+func RemoveSelf(paths.Set) {}
 
 // setRecovery is launchd's KeepAlive with ThrottleInterval 10: restart 10 s
 // after any exit that is not a clean stop, forever (the failure count resets
@@ -264,6 +288,7 @@ func Uninstall(p paths.Set, purge bool) error {
 	removeFirewallRules(p)
 	uninstallTray(p)
 	sysx.KillOtherInstances() // hidden settings-page servers the menu started
+	stopWinDivert(p)
 	if purge {
 		removeOrDefer(p.Installed) // may be the running CLI itself
 		if err := os.RemoveAll(p.Support); err != nil {
@@ -286,6 +311,95 @@ func Uninstall(p paths.Set, purge bool) error {
 		_ = os.Remove(dir) // the socket itself went above; only an empty ctl dir goes
 	}
 	return nil
+}
+
+// AfterTrial cleans up after a five-minute trial (daemon --for) of a copy
+// that was never installed: the helpers it unpacked, the firewall rule
+// sing-box added for them and the packet driver it loaded. A friend's PC
+// had a "bin" folder and a running WinDivert driver left over from one.
+// With AutoDPI installed meanwhile nothing is touched.
+func AfterTrial(p paths.Set) {
+	if Describe() != "" {
+		return
+	}
+	removeFirewallRules(p)
+	_ = os.RemoveAll(p.Bin)
+	_ = os.RemoveAll(p.Run)
+	_ = os.Remove(filepath.Join(p.Support, "update.json")) // the trial's update check; an install makes its own
+	if dir := filepath.Dir(p.Sock); !strings.EqualFold(dir, p.Support) {
+		_ = os.Remove(dir)
+	}
+	_ = os.Remove(p.Support) // only when nothing else is in it
+	stopWinDivert(p)
+}
+
+// StopConflicts stops GoodbyeDPI and zapret, which rewrite the same packets
+// and keep the service waiting: the Windows services that start them are
+// stopped and set not to start at boot (they would be back after the next
+// one), then what still runs is ended. It returns what was stopped. What the
+// old command-line menu's "G" did, for the apps' button.
+func StopConflicts() ([]string, error) {
+	if !sysx.IsRoot() {
+		return nil, ErrNotRoot
+	}
+	var done []string
+	if m, err := mgr.Connect(); err == nil {
+		names, _ := m.ListServices()
+		for _, name := range names {
+			s, err := m.OpenService(name)
+			if err != nil {
+				continue
+			}
+			c, err := s.Config()
+			if err == nil && conflictService(name, c.BinaryPathName) {
+				st, qerr := s.Query()
+				running := qerr == nil && st.State != svc.Stopped
+				stopped := running && stopAndWait(s, 10*time.Second) == nil
+				c.StartType = mgr.StartDisabled
+				disabled := s.UpdateConfig(c) == nil
+				switch {
+				case stopped:
+					done = append(done, i18n.T("hizmet ", "service ")+name)
+				case !running && disabled:
+					done = append(done, i18n.T("hizmet ", "service ")+name+i18n.T(" (çalışmıyordu; açılışta da başlamayacak)", " (was not running; it will not start at boot either)"))
+				}
+			}
+			s.Close()
+		}
+		m.Disconnect()
+	}
+	done = append(done, sysx.KillConflictingTools()...)
+	if name, running := sysx.ConflictingTool(); running {
+		return done, fmt.Errorf(i18n.T("%s hâlâ çalışıyor; penceresini elle kapatın", "%s is still running; close its window by hand"), name)
+	}
+	return done, nil
+}
+
+// stopWinDivert unloads the WinDivert driver when sing-box loaded it (tls
+// spoof's decoys go out through it). It stays loaded until the next boot
+// otherwise, and another program's WinDivert of a different version cannot
+// load next to it. One that some other program loaded is left alone, and so
+// is ours while another sing-box based program runs: the path is sing-box's
+// shared cache, and that program may be using it.
+func stopWinDivert(p paths.Set) {
+	if sysx.ForeignSingBox(p.Bin) {
+		return
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService("WinDivert")
+	if err != nil {
+		return
+	}
+	defer s.Close()
+	c, err := s.Config()
+	if err != nil || !strings.Contains(strings.ToLower(c.BinaryPathName), `\sing-box\windivert\`) {
+		return
+	}
+	_ = stopAndWait(s, 5*time.Second) // a driver still in use stays until the next boot
 }
 
 // removeFirewallRules deletes the Windows Firewall rules that name our
@@ -405,6 +519,80 @@ func Run(ctx context.Context, inner func(context.Context) error) error {
 // stopWait is how long a stop waits for the daemon to wind down.
 var stopWait = 45 * time.Second
 
+// IsRestart tells a restart the daemon asked for (Save, Maintenance →
+// Restart, an update) from an error; cmd/autodpi sets it.
+var IsRestart func(error) bool
+
+// restartLater starts `autodpi restart-service`, which waits for this
+// service to stop and starts it again. Leaving the restart to the recovery
+// actions took ten seconds every time, and Windows logged each one as the
+// service having ended unexpectedly (event 7031, counted toward its
+// failures).
+func restartLater() error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self, "restart-service")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true,
+		CreationFlags: windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_BREAKAWAY_FROM_JOB}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// The program at that path may not know the command: after an update
+	// is rolled back it is the older version again, which says "unknown
+	// command" and exits. The stop then counted as clean and nothing started
+	// the service again. The helper says "ok" first; without it the
+	// recovery actions do the restart, as before.
+	got := make(chan bool, 1)
+	go func() {
+		b := make([]byte, 2)
+		n, _ := io.ReadFull(out, b)
+		got <- n == 2 && string(b) == "ok"
+	}()
+	select {
+	case ok := <-got:
+		if ok {
+			return nil
+		}
+	case <-time.After(5 * time.Second):
+	}
+	_ = cmd.Process.Kill()
+	return errors.New("the restart helper did not answer")
+}
+
+// RestartService is that helper: it waits (up to a minute) for the service
+// to stop, then starts it.
+func RestartService() error {
+	fmt.Print("ok") // the service waits for this before it stops for good (restartLater)
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(paths.ServiceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if st, err := s.Query(); err == nil && st.State == svc.Stopped {
+			// The emergency brake turns the recovery actions off before it
+			// stops the service (restore-network.ps1). One pulled while the
+			// service was restarting must not be undone by this helper.
+			if acts, err := s.RecoveryActions(); err == nil && len(acts) == 0 {
+				return nil
+			}
+			return s.Start()
+		}
+	}
+	return errors.New(i18n.T("servis durmadı; yeniden başlatılamadı", "the service did not stop; it was not started again"))
+}
+
 type handler struct {
 	parent context.Context
 	body   func(context.Context) error
@@ -424,6 +612,9 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 			// The daemon ended by itself: a non-zero exit makes the SCM apply
 			// the recovery actions (restart in 10 s).
 			h.err = err
+			if err != nil && IsRestart != nil && IsRestart(err) && !stopAsked(req) && restartLater() == nil {
+				return false, 0 // a clean stop; the helper starts it again
+			}
 			if err != nil {
 				return false, 1
 			}
@@ -447,6 +638,22 @@ func (h *handler) Execute(_ []string, req <-chan svc.ChangeRequest, st chan<- sv
 				}
 				return false, 0
 			}
+		}
+	}
+}
+
+// stopAsked reports whether a Stop or Shutdown is waiting: it came in just as
+// the daemon ended for a restart, and it wins (the emergency brake, an
+// install, Windows shutting down). Others are dropped: the service is ending.
+func stopAsked(req <-chan svc.ChangeRequest) bool {
+	for {
+		select {
+		case c := <-req:
+			if c.Cmd == svc.Stop || c.Cmd == svc.Shutdown {
+				return true
+			}
+		default:
+			return false
 		}
 	}
 }

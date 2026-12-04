@@ -137,7 +137,7 @@ func TestCaptureSettingsArePinned(t *testing.T) {
 	want("tlsrec list rule", rec, map[string]any{"rule_set": []any{"blocked-tlsrec"}, "action": "route-options", "tls_record_fragment": true})
 	spoof := rule(m, func(r map[string]any) bool { return r["tls_spoof"] != nil && r["rule_set"] != nil })
 	want("tlsspoof list rule", spoof, map[string]any{"rule_set": []any{"blocked-tlsspoof"}, "action": "route-options",
-		"tls_spoof": "www.google.com", "tls_spoof_method": "wrong-sequence"})
+		"tls_spoof": "www.google.com", "tls_spoof_method": "wrong-ack"})
 
 	// The other side of every switch.
 	m = build(Options{Tun: true})

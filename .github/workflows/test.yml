@@ -1,0 +1,56 @@
+# The tests on both systems AutoDPI ships for. The Windows half of the code
+# (services, ACLs, the tray, the emergency brake script) compiles on a Mac but runs
+# nowhere there: this is where it does.
+#
+# Started by hand for now (Actions → Tests → Run workflow): the Windows tests
+# have never run before, and a push must not turn red for reasons that are
+# the tests' own. Once both jobs pass, add `push:` and `pull_request:` below.
+name: Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Helper programs (sing-box and byedpi from pinned source)
+        run: scripts/fetch-bins.sh
+      - name: Vet (macOS and Windows)
+        run: |
+          go vet ./...
+          GOOS=windows go vet ./...
+      - name: Tests
+        run: go test -race -count=1 ./...
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Compiler for ciadpi (MinGW, which the runner image carries)
+        run: command -v gcc || echo 'C:\mingw64\bin' >> "$GITHUB_PATH"
+      - name: Helper programs (sing-box and byedpi from pinned source)
+        run: scripts/fetch-bins-windows.sh
+      - name: Vet
+        run: go vet ./...
+      - name: Tests
+        run: go test -count=1 ./...

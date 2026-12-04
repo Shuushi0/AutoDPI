@@ -9,11 +9,12 @@ import AppKit
 ///   AutoDPI --selftest-store        the same through AppStore, as the pause button does it
 ///   AutoDPI --selftest-ui           start `autodpi ui --no-open`, fetch its page, stop it
 ///   AutoDPI --render DIR [--mock]   render the popover (light/dark, both tabs) to PNGs
+///   AutoDPI --setup-check           run the carried program through the Install button's wrapper, without the administrator prompt
 @MainActor
 enum DevTools {
-    static func sampleStatus(state: String, detail: String = "") -> DaemonStatus {
+    static func sampleStatus(state: String, detail: String = "", version: String = AppVersion.mine) -> DaemonStatus {
         DaemonStatus(
-            version: "0.1.0", pid: 10958, state: state, detail: detail, uptime: "23m18s", singboxPID: 10980,
+            version: version, pid: 10958, state: state, detail: detail, uptime: "23m18s", singboxPID: 10980,
             network: NetInfo(key: "asn:15897", label: "AS15897 VodafoneTurkey - Vodafone Telekomunikasyon A.S., TR",
                              iface: "en0", gateway: "10.238.233.149", asn: 15897, provisional: false, online: true),
             entries: 32, open: 118, engines: ["tlsrec", "ciadpi", "tlsspoof"],
@@ -57,6 +58,7 @@ enum DevTools {
         case "--selftest-store": selftestStore(); return true
         case "--selftest-ui": selftestUI(); return true
         case "--render": render(dir: args.dropFirst().first ?? ".", mock: args.contains("--mock")); return true
+        case "--setup-check": setupCheck(); return true
         default: return false
         }
     }
@@ -155,6 +157,29 @@ enum DevTools {
         exit(code == 200 ? 0 : 1)
     }
 
+    // MARK: setup check
+
+    /// Runs the carried program through the very wrapper the Install button
+    /// uses (the copy, the quoting, the AppleScript string), with a harmless
+    /// command and without the administrator prompt.
+    static func setupCheck() {
+        guard let program = AppStore.bundledProgram else { print("setup: this app carries no service program"); exit(1) }
+        print("setup: program \(program)")
+        let odd = "/tmp/it's a \"test\" $HOME `x` \\ path/AutoDPI.app"
+        let cmd = AppStore.carriedCommand(program, ["version", odd])
+        // `version` ignores what follows it; the odd word only has to arrive
+        // as one word and start nothing.
+        if let err = AppStore.runScript(AppStore.appleScript(cmd + "; echo ran-as-$(/usr/bin/id -u) 1>&2; exit 3", admin: false), failed: "") {
+            print("setup: wrapper says: \(err)")
+        } else {
+            print("setup: wrapper returned success where exit 3 was expected")
+            exit(1)
+        }
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: "/tmp"))?.filter { $0.hasPrefix("autodpi-setup.") } ?? []
+        print(left.isEmpty ? "setup: no copy left behind" : "setup: LEFT BEHIND \(left)")
+        exit(left.isEmpty ? 0 : 1)
+    }
+
     // MARK: render
 
     static func render(dir: String, mock: Bool) {
@@ -162,8 +187,10 @@ enum DevTools {
         app.setActivationPolicy(.prohibited)
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
 
-        func shot(_ name: String, store: AppStore, tab: PopTab, dark: Bool) {
-            let view = PopoverView(store: store, settings: SettingsLauncher.shared, initialTab: tab)
+        func shot(_ name: String, store: AppStore, tab: PopTab, dark: Bool, window: Bool = false) {
+            let base = window ? AnyView(MainWindow.content(store: store))
+                              : AnyView(PopoverView(store: store, settings: SettingsLauncher.shared, initialTab: tab))
+            let view = base
                 .background(Color(nsColor: .windowBackgroundColor))
                 .environment(\.colorScheme, dark ? .dark : .light)
             let host = NSHostingView(rootView: view)
@@ -186,13 +213,18 @@ enum DevTools {
 
         func iconStrip() {
             let states: [AppState] = [.active, .starting, .standby, .paused, .offline, .error, .unreachable]
+            // Top: the colored icons on a dark bar; bottom: the plain
+            // (template) ones as macOS draws them on a light bar.
             let w = 40 * states.count
-            let img = NSImage(size: NSSize(width: w, height: 36))
+            let img = NSImage(size: NSSize(width: w, height: 72))
             img.lockFocus()
             NSColor(white: 0.16, alpha: 1).setFill()
+            NSRect(x: 0, y: 36, width: w, height: 36).fill()
+            NSColor(white: 0.93, alpha: 1).setFill()
             NSRect(x: 0, y: 0, width: w, height: 36).fill()
             for (i, s) in states.enumerated() {
-                MenuBarIcon.image(for: s).draw(in: NSRect(x: 10 + i * 40, y: 9, width: 20, height: 18))
+                MenuBarIcon.image(for: s, colored: true).draw(in: NSRect(x: 10 + i * 40, y: 45, width: 20, height: 18))
+                MenuBarIcon.image(for: s, colored: false).draw(in: NSRect(x: 10 + i * 40, y: 9, width: 20, height: 18))
             }
             img.unlockFocus()
             if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
@@ -215,6 +247,19 @@ enum DevTools {
             shot("paused-light", store: paused, tab: .log, dark: false)
             shot("standby-dark", store: standby, tab: .log, dark: true)
             shot("unreachable-light", store: down, tab: .log, dark: false)
+            shot("window-light", store: down, tab: .log, dark: false, window: true)
+            let trial = AppStore(preview: sampleStatus(state: "active"), log: sampleLog(), networks: sampleNetworks())
+            trial.preview(trialEnd: Date().addingTimeInterval(154))
+            shot("trial-dark", store: trial, tab: .log, dark: true)
+            let over = AppStore(preview: nil, log: [], networks: [], error: .notRunning("/var/run/autodpi.sock"))
+            over.preview(proxy: LocalProxy(host: "127.0.0.1", port: 8080, alive: false), trialOver: true)
+            shot("trial-over-proxy-light", store: over, tab: .log, dark: false)
+            let live = AppStore(preview: sampleStatus(state: "active"), log: sampleLog(), networks: sampleNetworks())
+            live.preview(proxy: LocalProxy(host: "127.0.0.1", port: 8080, alive: true))
+            shot("proxy-alive-dark", store: live, tab: .log, dark: true)
+            shot("window-dark", store: active, tab: .log, dark: true, window: true)
+            let old = AppStore(preview: sampleStatus(state: "active", version: "0.0.9"), log: sampleLog(), networks: sampleNetworks())
+            shot("service-older-light", store: old, tab: .log, dark: false)
             let json = #"{"current":"0.1.0","latest":"0.1.1","url":"","phase":"ready","supported":true}"#
             if let info = try? JSONDecoder().decode(UpdateInfo.self, from: Data(json.utf8)) {
                 var st = sampleStatus(state: "active")

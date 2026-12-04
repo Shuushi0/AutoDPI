@@ -2,20 +2,57 @@ import AppKit
 import SwiftUI
 
 enum MenuBarIcon {
-    // Seven states, each drawn once: the menu bar label is re-evaluated on every
+    // Each look drawn once: the menu bar label is re-evaluated on every
     // published change and must not rebuild an image each time.
-    private static var cache: [AppState: NSImage] = [:]
+    private struct Key: Hashable { let state: AppState; let colored: Bool }
+    private static var cache: [Key: NSImage] = [:]
 
-    /// A colored (non-template) shield glyph for the menu bar, tinted by state.
-    @MainActor static func image(for state: AppState) -> NSImage {
-        if let hit = cache[state] { return hit }
-        let img = render(state)
-        cache[state] = img
+    /// The menu bar icon for a state. Plain by default, as Apple asks of
+    /// menu bar icons: a template image macOS tints to match the menu bar,
+    /// where the shape tells the state (a filled shield works, an outline
+    /// does not). `colored` is the tinted shield of earlier versions, kept
+    /// for those who want it (Settings, or the power menu).
+    @MainActor static func image(for state: AppState, colored: Bool) -> NSImage {
+        let key = Key(state: state, colored: colored)
+        if let hit = cache[key] { return hit }
+        let img = colored ? renderColored(state) : renderPlain(state)
+        cache[key] = img
         return img
     }
 
-    private static func render(_ state: AppState) -> NSImage {
-        let size = NSSize(width: 20, height: 18)
+    private static let size = NSSize(width: 20, height: 18)
+
+    /// Without color starting and standby would look alike, and a crossed
+    /// out shield too much like a working one: what does not work is drawn
+    /// as an outline.
+    private static func plainSymbol(_ state: AppState) -> String {
+        switch state {
+        case .active: return "checkmark.shield.fill"
+        case .starting: return "shield.lefthalf.filled"
+        case .standby: return "shield"
+        case .paused: return "pause.circle"
+        case .offline: return "wifi.slash"
+        case .error: return "exclamationmark.shield"
+        case .unreachable: return "shield.slash"
+        }
+    }
+
+    private static func renderPlain(_ state: AppState) -> NSImage {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium, scale: .medium)
+        let sym = (NSImage(systemSymbolName: plainSymbol(state), accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "shield", accessibilityDescription: nil))?.withSymbolConfiguration(cfg)
+        let img = NSImage(size: size, flipped: false) { rect in
+            guard let sym else { return false }
+            let s = sym.size
+            sym.draw(in: NSRect(x: (rect.width - s.width) / 2, y: (rect.height - s.height) / 2, width: s.width, height: s.height))
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "AutoDPI: \(state.title)"
+        return img
+    }
+
+    private static func renderColored(_ state: AppState) -> NSImage {
         let color = NSColor(state.color)
         var symbol = NSImage(systemSymbolName: state.symbol, accessibilityDescription: "AutoDPI: \(state.title)")
         if symbol == nil {

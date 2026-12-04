@@ -8,7 +8,9 @@
 #             proxy (checked against go.sum / sum.golang.org).
 #             SINGBOX_SOURCE=release falls back to the official release binary
 #             from GitHub (full feature set, pinned version, checksum-verified).
-#   ciadpi:   built from the pinned byedpi source (it ships no macOS binary)
+#             It has none of AutoDPI's changes (tools/singbox/patches).
+#   ciadpi:   built from the pinned byedpi source with AutoDPI's changes,
+#             see scripts/build-byedpi.sh (byedpi ships no macOS binary)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,16 +36,10 @@ release)
 *) echo "SINGBOX_SOURCE must be slim or release" >&2; exit 2 ;;
 esac
 
-# ciadpi (byedpi): built from the pinned upstream source tarball (MIT).
-BY_VERSION=0.17.3
-BY_SHA256=0a9cb8585554c68c3e2be88c33c9bf6f99f8e8c7f54b362285adab99e262566c # source tarball
-command -v clang >/dev/null || { echo "clang not found; install the Command Line Tools: xcode-select --install" >&2; exit 1; }
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$tmp/byedpi.tar.gz" "https://github.com/hufrea/byedpi/archive/refs/tags/v$BY_VERSION.tar.gz"
-echo "$BY_SHA256  $tmp/byedpi.tar.gz" | shasum -a 256 -c - >/dev/null || { echo "byedpi checksum mismatch" >&2; exit 1; }
-tar -xzf "$tmp/byedpi.tar.gz" -C "$tmp"
-make -C "$tmp/byedpi-$BY_VERSION" CC=clang CFLAGS="-arch arm64 -mmacosx-version-min=13.0" LDFLAGS="-arch arm64" >"$tmp/make.log" 2>&1 || { cat "$tmp/make.log" >&2; exit 1; }
-strip "$tmp/byedpi-$BY_VERSION/ciadpi"
-install -m 755 "$tmp/byedpi-$BY_VERSION/ciadpi" bin/ciadpi
+# ciadpi (byedpi): built from the pinned upstream source with AutoDPI's
+# changes (tools/byedpi/patches), see scripts/build-byedpi.sh.
+scripts/build-byedpi.sh darwin "$tmp/ciadpi"
+install -m 755 "$tmp/ciadpi" bin/ciadpi
 
 bin/sing-box version | head -1
 (cd bin && shasum -a 256 sing-box ciadpi | tee SHA256SUMS)

@@ -1,0 +1,413 @@
+AutoDPI's change to sing-box 1.14.4: tls_record_fragment also splits the
+ClientHello a client sends again after a HelloRetryRequest.
+
+sing-box splits only the first write of a connection. When the server answers
+the first ClientHello with a HelloRetryRequest (it wants another key share:
+X25519MLKEM768 offered first, P-256 wanted, and so on), the client sends a
+second ClientHello with the same server name on the same connection, usually
+right after a ChangeCipherSpec record in the same write. That one went out in
+a single record, a DPI box read the name in it and reset the connection: the
+site never opened, whatever the list said (issue #2, Discord).
+
+Writes are now looked at until the handshake is over: a ChangeCipherSpec at
+the front is passed through as it is, and a ClientHello behind it is split
+like the first. After the second ClientHello, or the first write that is
+neither, the wrapper steps aside as before.
+
+Applied by scripts/build-singbox.sh to the vendored source; the same change is
+offered to sing-box upstream, and deleted here once a release has it.
+
+diff --git a/common/tlsfragment/conn.go b/common/tlsfragment/conn.go
+index fb6e5e0..8ec2bba 100644
+--- a/common/tlsfragment/conn.go
++++ b/common/tlsfragment/conn.go
+@@ -17,12 +17,13 @@ import (
+ 
+ type Conn struct {
+ 	net.Conn
+-	tcpConn            *net.TCPConn
+-	ctx                context.Context
+-	firstPacketWritten bool
+-	splitPacket        bool
+-	splitRecord        bool
+-	fallbackDelay      time.Duration
++	tcpConn       *net.TCPConn
++	ctx           context.Context
++	handshakeDone bool
++	clientHellos  int
++	splitPacket   bool
++	splitRecord   bool
++	fallbackDelay time.Duration
+ }
+ 
+ func NewConn(conn net.Conn, ctx context.Context, splitPacket bool, splitRecord bool, fallbackDelay time.Duration) *Conn {
+@@ -41,96 +42,126 @@ func NewConn(conn net.Conn, ctx context.Context, splitPacket bool, splitRecord b
+ }
+ 
+ func (c *Conn) Write(b []byte) (n int, err error) {
+-	if !c.firstPacketWritten && len(b) > 0 {
+-		defer func() {
+-			c.firstPacketWritten = true
+-		}()
+-		serverName := IndexTLSServerName(b)
+-		if serverName != nil {
+-			if c.splitPacket {
+-				if c.tcpConn != nil {
+-					err = c.tcpConn.SetNoDelay(true)
+-					if err != nil {
+-						return
+-					}
+-				}
+-			}
+-			splits := strings.Split(serverName.ServerName, ".")
+-			currentIndex := serverName.Index
+-			if publicSuffix := publicsuffix.List.PublicSuffix(serverName.ServerName); publicSuffix != "" {
+-				splits = splits[:len(splits)-strings.Count(serverName.ServerName, ".")]
++	if c.handshakeDone || len(b) == 0 {
++		return c.Conn.Write(b)
++	}
++	// after a HelloRetryRequest the ClientHello is sent again, usually behind a ChangeCipherSpec record
++	prefix := changeCipherSpecLen(b)
++	serverName := IndexTLSServerName(b[prefix:])
++	if serverName == nil {
++		if prefix < len(b) {
++			c.handshakeDone = true
++		}
++		return c.Conn.Write(b)
++	}
++	c.clientHellos++
++	if c.clientHellos == 2 {
++		c.handshakeDone = true
++	}
++	if prefix > 0 {
++		if _, err = c.Conn.Write(b[:prefix]); err != nil {
++			return
++		}
++	}
++	if err = c.writeClientHello(b[prefix:], serverName); err != nil {
++		return
++	}
++	return len(b), nil
++}
++
++func changeCipherSpecLen(b []byte) int {
++	if len(b) < recordLayerHeaderLen || b[0] != changeCipherSpecType {
++		return 0
++	}
++	n := recordLayerHeaderLen + int(binary.BigEndian.Uint16(b[3:5]))
++	if n > len(b) {
++		return 0
++	}
++	return n
++}
++
++func (c *Conn) writeClientHello(b []byte, serverName *MyServerName) (err error) {
++	if c.splitPacket {
++		if c.tcpConn != nil {
++			err = c.tcpConn.SetNoDelay(true)
++			if err != nil {
++				return
+ 			}
+-			if len(splits) > 1 && splits[0] == "..." {
+-				currentIndex += len(splits[0]) + 1
+-				splits = splits[1:]
++		}
++	}
++	splits := strings.Split(serverName.ServerName, ".")
++	currentIndex := serverName.Index
++	if publicSuffix := publicsuffix.List.PublicSuffix(serverName.ServerName); publicSuffix != "" {
++		splits = splits[:len(splits)-strings.Count(serverName.ServerName, ".")]
++	}
++	if len(splits) > 1 && splits[0] == "..." {
++		currentIndex += len(splits[0]) + 1
++		splits = splits[1:]
++	}
++	var splitIndexes []int
++	for i, split := range splits {
++		splitAt := rand.Intn(len(split))
++		splitIndexes = append(splitIndexes, currentIndex+splitAt)
++		currentIndex += len(split)
++		if i != len(splits)-1 {
++			currentIndex++
++		}
++	}
++	var buffer bytes.Buffer
++	for i := 0; i <= len(splitIndexes); i++ {
++		var payload []byte
++		if i == 0 {
++			payload = b[:splitIndexes[i]]
++			if c.splitRecord {
++				payload = payload[recordLayerHeaderLen:]
+ 			}
+-			var splitIndexes []int
+-			for i, split := range splits {
+-				splitAt := rand.Intn(len(split))
+-				splitIndexes = append(splitIndexes, currentIndex+splitAt)
+-				currentIndex += len(split)
+-				if i != len(splits)-1 {
+-					currentIndex++
+-				}
++		} else if i == len(splitIndexes) {
++			payload = b[splitIndexes[i-1]:]
++		} else {
++			payload = b[splitIndexes[i-1]:splitIndexes[i]]
++		}
++		if c.splitRecord {
++			if c.splitPacket {
++				buffer.Reset()
+ 			}
+-			var buffer bytes.Buffer
+-			for i := 0; i <= len(splitIndexes); i++ {
+-				var payload []byte
+-				if i == 0 {
+-					payload = b[:splitIndexes[i]]
+-					if c.splitRecord {
+-						payload = payload[recordLayerHeaderLen:]
+-					}
+-				} else if i == len(splitIndexes) {
+-					payload = b[splitIndexes[i-1]:]
+-				} else {
+-					payload = b[splitIndexes[i-1]:splitIndexes[i]]
+-				}
+-				if c.splitRecord {
+-					if c.splitPacket {
+-						buffer.Reset()
+-					}
+-					payloadLen := uint16(len(payload))
+-					buffer.Write(b[:3])
+-					binary.Write(&buffer, binary.BigEndian, payloadLen)
+-					buffer.Write(payload)
+-					if c.splitPacket {
+-						payload = buffer.Bytes()
+-					}
+-				}
+-				if c.splitPacket {
+-					if c.tcpConn != nil && i != len(splitIndexes) {
+-						err = writeAndWaitAck(c.ctx, c.tcpConn, payload, c.fallbackDelay)
+-						if err != nil {
+-							return
+-						}
+-					} else {
+-						_, err = c.Conn.Write(payload)
+-						if err != nil {
+-							return
+-						}
+-						if i != len(splitIndexes) {
+-							time.Sleep(c.fallbackDelay)
+-						}
+-					}
+-				}
++			payloadLen := uint16(len(payload))
++			buffer.Write(b[:3])
++			binary.Write(&buffer, binary.BigEndian, payloadLen)
++			buffer.Write(payload)
++			if c.splitPacket {
++				payload = buffer.Bytes()
+ 			}
+-			if c.splitRecord && !c.splitPacket {
+-				_, err = c.Conn.Write(buffer.Bytes())
++		}
++		if c.splitPacket {
++			if c.tcpConn != nil && i != len(splitIndexes) {
++				err = writeAndWaitAck(c.ctx, c.tcpConn, payload, c.fallbackDelay)
+ 				if err != nil {
+ 					return
+ 				}
+-			}
+-			if c.tcpConn != nil {
+-				err = c.tcpConn.SetNoDelay(false)
++			} else {
++				_, err = c.Conn.Write(payload)
+ 				if err != nil {
+ 					return
+ 				}
++				if i != len(splitIndexes) {
++					time.Sleep(c.fallbackDelay)
++				}
+ 			}
+-			return len(b), nil
+ 		}
+ 	}
+-	return c.Conn.Write(b)
++	if c.splitRecord && !c.splitPacket {
++		_, err = c.Conn.Write(buffer.Bytes())
++		if err != nil {
++			return
++		}
++	}
++	if c.tcpConn != nil {
++		err = c.tcpConn.SetNoDelay(false)
++		if err != nil {
++			return
++		}
++	}
++	return nil
+ }
+ 
+ func (c *Conn) ReaderReplaceable() bool {
+@@ -138,7 +169,7 @@ func (c *Conn) ReaderReplaceable() bool {
+ }
+ 
+ func (c *Conn) WriterReplaceable() bool {
+-	return c.firstPacketWritten
++	return c.handshakeDone
+ }
+ 
+ func (c *Conn) Upstream() any {
+diff --git a/common/tlsfragment/hrr_test.go b/common/tlsfragment/hrr_test.go
+new file mode 100644
+index 0000000..614dc71
+--- /dev/null
++++ b/common/tlsfragment/hrr_test.go
+@@ -0,0 +1,139 @@
++package tf_test
++
++import (
++	"bytes"
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/tls"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"math/big"
++	"net"
++	"sync"
++	"testing"
++	"time"
++
++	tf "github.com/sagernet/sing-box/common/tlsfragment"
++
++	"github.com/stretchr/testify/require"
++)
++
++type writeRecorder struct {
++	net.Conn
++	access sync.Mutex
++	writes [][]byte
++}
++
++func (r *writeRecorder) Write(b []byte) (int, error) {
++	r.access.Lock()
++	r.writes = append(r.writes, append([]byte(nil), b...))
++	r.access.Unlock()
++	return r.Conn.Write(b)
++}
++
++func selfSignedCertificate(t *testing.T, serverName string) tls.Certificate {
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	require.NoError(t, err)
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1),
++		Subject:      pkix.Name{CommonName: serverName},
++		DNSNames:     []string{serverName},
++		NotBefore:    time.Now().Add(-time.Hour),
++		NotAfter:     time.Now().Add(time.Hour),
++	}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	require.NoError(t, err)
++	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
++}
++
++// The server only accepts P-256, so the X25519 key share gets a HelloRetryRequest
++// and the client sends a second ClientHello.
++func TestTLSFragmentAfterHelloRetryRequest(t *testing.T) {
++	t.Parallel()
++	const serverName = "www.example.com"
++	for _, mode := range []struct {
++		name        string
++		splitPacket bool
++		splitRecord bool
++	}{
++		{"packet", true, false},
++		{"record", false, true},
++		{"both", true, true},
++	} {
++		t.Run(mode.name, func(t *testing.T) {
++			t.Parallel()
++			listener, err := net.Listen("tcp", "127.0.0.1:0")
++			require.NoError(t, err)
++			defer listener.Close()
++			serverDone := make(chan error, 1)
++			go func() {
++				conn, err := listener.Accept()
++				if err != nil {
++					serverDone <- err
++					return
++				}
++				serverConn := tls.Server(conn, &tls.Config{
++					Certificates:     []tls.Certificate{selfSignedCertificate(t, serverName)},
++					CurvePreferences: []tls.CurveID{tls.CurveP256},
++					MinVersion:       tls.VersionTLS13,
++				})
++				err = serverConn.Handshake()
++				if err == nil {
++					_, err = serverConn.Write([]byte("ok"))
++				}
++				serverDone <- err
++				serverConn.Close()
++			}()
++			tcpConn, err := net.Dial("tcp", listener.Addr().String())
++			require.NoError(t, err)
++			recorder := &writeRecorder{Conn: tcpConn}
++			fragmentConn := tf.NewConn(recorder, context.Background(), mode.splitPacket, mode.splitRecord, time.Millisecond)
++			tlsConn := tls.Client(fragmentConn, &tls.Config{
++				ServerName:         serverName,
++				InsecureSkipVerify: true,
++				CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256},
++				MinVersion:         tls.VersionTLS13,
++			})
++			require.NoError(t, tlsConn.Handshake())
++			response := make([]byte, 2)
++			_, err = tlsConn.Read(response)
++			require.NoError(t, err)
++			require.Equal(t, "ok", string(response))
++			tlsConn.Close()
++			require.NoError(t, <-serverDone)
++			require.True(t, fragmentConn.WriterReplaceable())
++
++			// the first write (or first record) of each ClientHello must not contain the whole name
++			var clientHellos int
++			for _, write := range recorder.writes {
++				if len(write) < 6 || write[0] != 0x16 || write[5] != 0x01 {
++					continue
++				}
++				clientHellos++
++				firstPiece := write
++				if mode.splitRecord {
++					firstPiece = write[5 : 5+(int(write[3])<<8|int(write[4]))]
++				}
++				require.False(t, bytes.Contains(firstPiece, []byte(serverName)), "ClientHello %d not fragmented", clientHellos)
++			}
++			require.Equal(t, 2, clientHellos)
++		})
++	}
++}
++
++type discardConn struct{ net.Conn }
++
++func (discardConn) Write(b []byte) (int, error) { return len(b), nil }
++
++func TestTLSFragmentStopsAfterHandshake(t *testing.T) {
++	t.Parallel()
++	fragmentConn := tf.NewConn(discardConn{}, context.Background(), false, true, 0)
++	_, err := fragmentConn.Write([]byte{0x14, 0x03, 0x03, 0x00, 0x01, 0x01})
++	require.NoError(t, err)
++	require.False(t, fragmentConn.WriterReplaceable())
++	_, err = fragmentConn.Write([]byte{0x17, 0x03, 0x03, 0x00, 0x01, 0x00})
++	require.NoError(t, err)
++	require.True(t, fragmentConn.WriterReplaceable())
++}
+diff --git a/common/tlsfragment/index.go b/common/tlsfragment/index.go
+index 83e4bcb..20fd7dc 100644
+--- a/common/tlsfragment/index.go
++++ b/common/tlsfragment/index.go
+@@ -15,6 +15,7 @@ const (
+ 	extensionHeaderLen      int    = 4
+ 	sniExtensionHeaderLen   int    = 5
+ 	contentType             uint8  = 22
++	changeCipherSpecType    uint8  = 20
+ 	handshakeType           uint8  = 1
+ 	sniExtensionType        uint16 = 0
+ 	sniNameDNSHostnameType  uint8  = 0

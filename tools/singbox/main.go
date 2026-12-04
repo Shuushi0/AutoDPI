@@ -1,6 +1,6 @@
-// Command sing-box is AutoDPI's build of sing-box: the unchanged engine as a
-// library, with only what the daemon's configuration uses registered (see
-// internal/singbox): the tun, mixed, socks and direct inbounds, the direct and
+// Command sing-box is AutoDPI's build of sing-box: the engine as a library,
+// with the changes in patches/ (see scripts/build-singbox.sh) and only what
+// the daemon's configuration uses registered (see internal/singbox): the tun, mixed, socks and direct inbounds, the direct and
 // socks outbounds, the WireGuard endpoint and the plain, TLS and HTTPS DNS
 // transports. The stock command registers every protocol and service, and the
 // linker then keeps all of them and their dependencies; here they are never
@@ -100,6 +100,10 @@ func usage(why string) {
 	os.Exit(2)
 }
 
+// patches names the files in patches/ this build was made with; the build
+// script sets it.
+var patches string
+
 func printVersion() {
 	out := "sing-box version " + C.Version + "\n\n"
 	out += "Environment: " + runtime.Version() + " " + runtime.GOOS + "/" + runtime.GOARCH + "\n"
@@ -111,6 +115,9 @@ func printVersion() {
 		}
 	}
 	out += "Build: AutoDPI (tun, mixed, socks, direct, wireguard)\n"
+	if patches != "" {
+		out += "Patches: " + patches + "\n"
+	}
 	os.Stdout.WriteString(out)
 }
 

@@ -27,6 +27,11 @@ async function api(method, path, body) {
     err.kind = "gone";
     throw err;
   }
+  const lang = r.headers.get("X-AutoDPI-Lang");
+  if (lang && lang !== document.documentElement.lang && !api.reloading) {
+    api.reloading = true; // the language was changed meanwhile: the page in the new one
+    location.reload();
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(j.error || r.statusText);
@@ -48,7 +53,7 @@ function unreachText(e) {
     case "busy":
       return [T("Servis yanıt vermiyor", "The service is not answering"), T("Servis çalışıyor ama yanıtı gecikiyor; kendiliğinden yeniden denenecek.", "The service runs but its answer is late; this is tried again by itself."), false];
   }
-  return [T("Servis çalışmıyor", "The service is not running"), T("Servis kapalı ya da yeniden başlıyor. Durum her 5 saniyede yeniden denenir.", "The service is off or restarting. The state is checked again every 5 seconds."), true];
+  return [T("Servis çalışmıyor", "The service is not running"), T("Servis kapalı ya da yeniden başlıyor. Durum birkaç saniyede bir yeniden denetlenir.", "The service is off or restarting. The state is checked again every few seconds."), true];
 }
 
 function el(tag, text, cls) {
@@ -95,6 +100,14 @@ const KINDS = {
   update: ["k-update", "blue", T("Güncelleme", "Update")],
 };
 const kindOf = (k) => KINDS[k] || ["k-dot", "gray", k];
+
+// subjectOf is a journal entry's subject as the user reads it: a "state"
+// entry's subject is the service's own word for it (active, starting).
+const STATE_WORDS = {
+  active: T("Aktif", "Active"), starting: T("Başlıyor", "Starting"), standby: T("Beklemede", "Standby"),
+  paused: T("Duraklatıldı", "Paused"), offline: T("Çevrimdışı", "Offline"), error: T("Hata", "Error"),
+};
+const subjectOf = (j) => (j.kind === "state" && STATE_WORDS[j.subject]) || j.subject || "";
 
 // updateNotice is what the update banner says for the status's "update"
 // part, null when there is nothing to announce. acts are the buttons, the

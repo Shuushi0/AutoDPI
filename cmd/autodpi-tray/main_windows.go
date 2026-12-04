@@ -6,6 +6,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -25,6 +27,8 @@ import (
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
+	"github.com/Shuushi0/AutoDPI/internal/service"
+	"github.com/Shuushi0/AutoDPI/internal/sysx"
 	"github.com/Shuushi0/AutoDPI/internal/ui"
 	"github.com/Shuushi0/AutoDPI/internal/update"
 	"github.com/Shuushi0/AutoDPI/internal/version"
@@ -32,11 +36,41 @@ import (
 
 func main() {
 	popupURL := flag.String("popup", "", "internal: run the popup window for this URL")
+	asWindow := flag.Bool("window", false, "internal: the popup is the setup's ordinary window")
+	uninstall := flag.Bool("uninstall", false, "remove AutoDPI (what Settings > Apps runs)")
 	autostart := flag.Bool("autostart", false, "started at sign-in: stay quiet if the icon was hidden")
 	restarted := flag.Bool("restarted", false, "internal: started by the previous icon after an update")
+	open := flag.Bool("open", false, "internal: open the window once started (after an install from the folder's copy)")
+	problem := flag.Bool("problem", false, "internal: the service started this copy for an error; it leaves once the error is over")
 	flag.Parse()
 	if *popupURL != "" {
-		os.Exit(runPopup(*popupURL))
+		os.Exit(runPopup(*popupURL, *asWindow))
+	}
+	if *uninstall {
+		os.Exit(runUninstall())
+	}
+
+	// --problem: AutoDPI is in an error and the icon was hidden (or closed).
+	// The service starts this copy, which shows the icon until the error is
+	// over and then leaves; it changes no setting, opens no window, and a
+	// copy that runs already is enough.
+	if *problem {
+		mutex, err := windows.CreateMutex(nil, false, utf16(`Local\AutoDPI.Tray`))
+		if err != nil { // ERROR_ALREADY_EXISTS among others: an icon is there
+			if mutex != 0 {
+				windows.CloseHandle(mutex)
+			}
+			return
+		}
+		trayMutex = mutex
+		defer func() { windows.CloseHandle(trayMutex) }()
+		a, err := newApp()
+		if err != nil {
+			os.Exit(1)
+		}
+		a.problem.Store(true)
+		systray.Run(a.onReady, a.onExit)
+		return
 	}
 
 	st := loadSettings()
@@ -46,6 +80,35 @@ func main() {
 	if st.Hidden {
 		st.Hidden = false
 		_ = st.save()
+	}
+	// A newer copy opened from a downloaded folder while an older AutoDPI is
+	// installed: its own window, which offers to update (updateFrom). It
+	// does not take the installed icon's place: the update replaces that one.
+	var upd *folderUpdate
+	if !*autostart && !*restarted {
+		if self, err := os.Executable(); err == nil {
+			upd = updateFrom(self)
+		}
+	}
+	if upd != nil {
+		m, err := windows.CreateMutex(nil, false, utf16(`Local\AutoDPI.Update`))
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			_, _, _ = pAllowSetForeground.Call(asfwAny) // see the same below
+			if h := findWindow(setupClass); h != 0 {
+				postMessage(h, msgShow) // its window is already open: to the front
+			}
+			return
+		}
+		defer windows.CloseHandle(m)
+		a, err := newApp()
+		if err != nil {
+			confirm("AutoDPI", i18n.T("Tepsi uygulaması başlatılamadı: ", "The tray app could not start: ")+err.Error())
+			os.Exit(1)
+		}
+		a.upd = upd
+		go func() { time.Sleep(700 * time.Millisecond); a.togglePopup() }()
+		systray.Run(a.onReady, a.onExit)
+		return
 	}
 	// One icon per user session. A second start (the Start menu shortcut while
 	// the icon is there) just opens the window of the first.
@@ -60,10 +123,22 @@ func main() {
 	}
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
 		if !*autostart {
+			// Opened by hand: an icon started for an error stays from now on
+			// (sent apart from msgShow, which may go to the open window).
+			if h := findWindow(signalClass); h != 0 {
+				postMessage(h, msgByHand)
+			}
+			// This start is what the user clicked (the Start menu, the
+			// folder), so it may hand the foreground on. Without that the
+			// window opened without the focus, and a click outside it did
+			// not close it.
+			_, _, _ = pAllowSetForeground.Call(asfwAny)
 			if h := findWindow(popupClass); h != 0 {
-				postMessage(h, msgToggle)
+				postMessage(h, msgShow)
 			} else if h := findWindow(signalClass); h != 0 {
-				postMessage(h, msgToggle)
+				postMessage(h, msgShow)
+			} else if h := findWindow(setupClass); h != 0 {
+				postMessage(h, msgShow)
 			}
 		}
 		return
@@ -76,7 +151,17 @@ func main() {
 		confirm("AutoDPI", i18n.T("Tepsi uygulaması başlatılamadı: ", "The tray app could not start: ")+err.Error())
 		os.Exit(1)
 	}
-	if !*autostart && !*restarted {
+	// The first start after an install from the folder: the setup window is
+	// gone and the icon may have landed among the hidden ones. Not after an
+	// update from a folder, which has a notification of its own.
+	if *open && *restarted && st.Seen == "" {
+		go func() {
+			time.Sleep(2 * time.Second)
+			balloon(i18n.T("AutoDPI kuruldu", "AutoDPI is installed"),
+				i18n.T("Simgesi saatin yanında; görünmüyorsa ^ okuna tıklayın. İndirdiğiniz klasörü silebilirsiniz.", "Its icon is next to the clock; if you cannot see it, click the ^ arrow. You can delete the folder you downloaded."))
+		}()
+	}
+	if (!*autostart && !*restarted) || *open {
 		go func() { time.Sleep(700 * time.Millisecond); a.togglePopup() }()
 	}
 	systray.Run(a.onReady, a.onExit)
@@ -137,15 +222,20 @@ type app struct {
 	sock     string
 	miniURL  string
 	panelURL string
-	self     string      // this program's file
-	selfFile os.FileInfo // what was there at start; an update replaces it
+	self     string        // this program's file
+	selfFile os.FileInfo   // what was there at start; an update replaces it
+	upd      *folderUpdate // this is a newer copy from a folder, over an older installed one
 
-	refreshMu sync.Mutex // one refresh at a time
+	refreshMu sync.Mutex   // one refresh at a time
+	busy      atomic.Int32 // setup actions under way (remember)
+	updOpen   atomic.Bool  // the update window is open (a.upd)
+	problem   atomic.Bool  // started by the service for an error (--problem): leaves once it is over
+	winClass  atomic.Value // string: the class of the window this copy opened last (popupClass, setupClass)
 
 	mu    sync.Mutex
 	state string // daemon state, "unreachable", or "" before the first look
 
-	mOpen, mToggle, mStart, mPanel, mHide, mQuit, mShutdown *systray.MenuItem
+	mOpen, mToggle, mStart, mPanel, mShutdown *systray.MenuItem
 }
 
 func newApp() (*app, error) {
@@ -167,6 +257,55 @@ func newApp() (*app, error) {
 		"quit":          func() error { a.quit(); return nil },
 		"start-service": a.startService,
 		"notes":         a.openNotes,
+		// Setup, from the window (setup_windows.go).
+		"install":         a.remember("install", a.install),
+		"uninstall":       a.remember("uninstall", func() error { return a.uninstall(false) }),
+		"uninstall-purge": a.remember("uninstall-purge", func() error { return a.uninstall(true) }),
+		"trial":           a.remember("trial", a.trial),
+		"trial-stop":      a.remember("trial-stop", a.stopTrial),
+		"trial-install": a.remember("install", func() error { // the trial's card: install now instead of waiting
+			if err := a.stopTrial(); err != nil {
+				return err
+			}
+			// The trial is gone by now: "nothing was changed" would not be true.
+			if err := a.install(); err != nil {
+				if errors.As(err, new(denied)) {
+					return errors.New(i18n.T("deneme durduruldu; yönetici izni verilmediği için AutoDPI kurulmadı", "the trial was stopped; administrator permission was not given, so AutoDPI was not installed"))
+				}
+				return errors.New(i18n.T("deneme durduruldu, ama AutoDPI kurulmadı: ", "the trial was stopped, but AutoDPI was not installed: ") + err.Error())
+			}
+			return nil
+		}),
+		"brake":   a.remember("brake", a.brake),
+		"report":  a.remember("report", a.supportReport),
+		"dismiss": func() error { a.setSetupErr(""); return nil },
+	}
+	srv.Tray["update"] = a.remember("install", a.install) // a newer copy from a folder over the installed one
+	srv.TrayState = a.setupState
+	// Counted like the setup actions: a copy started for an error must not
+	// leave while a permission prompt is out.
+	srv.Doctor = func() []ui.Check {
+		a.busy.Add(1)
+		defer a.busy.Add(-1)
+		return a.checks()
+	}
+	srv.Lab = func(ctx context.Context, host string) (string, error) {
+		a.busy.Add(1)
+		defer a.busy.Add(-1)
+		return a.lab(ctx, host)
+	}
+	srv.Report = func(context.Context) (string, error) { // one permission prompt at a time, as above
+		a.busy.Add(1)
+		defer a.busy.Add(-1)
+		return a.writeReport()
+	}
+	srv.Conflict = func() string { name, _ := sysx.ConflictingTool(); return name }
+	srv.Proxy = sysx.LeftProxy // this user's setting: the tray runs as them, so no prompt
+	srv.ClearProxy = sysx.ClearUserProxy
+	srv.StopConflicts = func() error { // counted as a setup action: one permission prompt at a time
+		a.busy.Add(1)
+		defer a.busy.Add(-1)
+		return a.stopConflicts()
 	}
 	ln, url, err := srv.Listen()
 	if err != nil {
@@ -179,7 +318,11 @@ func newApp() (*app, error) {
 }
 
 func (a *app) onReady() {
-	newSignalWindow(a)
+	// Not for a copy that updates the installed AutoDPI: a second start of
+	// the installed icon looks for this window, and found that copy's.
+	if a.upd == nil {
+		newSignalWindow(a)
+	}
 	systray.SetTitle("AutoDPI")
 	systray.SetIcon(trayIcon("unreachable"))
 	systray.SetTooltip("AutoDPI")
@@ -191,8 +334,6 @@ func (a *app) onReady() {
 	a.mStart.Hide()
 	a.mPanel = systray.AddMenuItem("", "")
 	systray.AddSeparator()
-	a.mHide = systray.AddMenuItem("", "")
-	a.mQuit = systray.AddMenuItem("", "")
 	a.mShutdown = systray.AddMenuItem("", "")
 	a.lang = i18n.Lang()
 	a.retitle()
@@ -209,20 +350,17 @@ func (a *app) retitle() {
 		m.SetTitle(title)
 		m.SetTooltip(tip)
 	}
-	set(a.mOpen, i18n.T("AutoDPI'yi aç", "Open AutoDPI"), i18n.T("Durum penceresini aç", "Open the status window"))
+	set(a.mOpen, i18n.T("AutoDPI'ı aç", "Open AutoDPI"), i18n.T("Durum penceresini aç", "Open the status window"))
 	a.mu.Lock()
 	paused := a.state == "paused"
 	a.mu.Unlock()
 	if paused {
-		set(a.mToggle, i18n.T("Sürdür", "Resume"), i18n.T("Bypass'ı yeniden aç", "Switch the bypass back on"))
+		set(a.mToggle, i18n.T("Sürdür", "Resume"), i18n.T("Engel aşmayı yeniden aç", "Switch the bypass back on"))
 	} else {
 		set(a.mToggle, i18n.T("Duraklat", "Pause"), i18n.T("Tüm trafiği serbest bırak (servis açık kalır)", "Let all traffic go (the service stays on)"))
 	}
 	set(a.mStart, i18n.T("Servisi başlat", "Start the service"), i18n.T("Sistem servisini başlatır (yönetici izni sorulur)", "Starts the system service (asks for administrator permission)"))
 	set(a.mPanel, i18n.T("Ayarlar (tarayıcıda)", "Settings (in the browser)"), i18n.T("Ayrıntılı ayarlar ve liste tarayıcıda açılır", "Detailed settings and the list open in the browser"))
-	set(a.mHide, i18n.T("Simgeyi gizle, arka planda çalışsın", "Hide the icon, keep running in the background"),
-		i18n.T("Servis çalışmaya devam eder; simgeyi Başlat menüsündeki AutoDPI geri getirir", "The service keeps running; AutoDPI in the Start menu brings the icon back"))
-	set(a.mQuit, i18n.T("Yalnızca simgeyi kapat", "Close the icon only"), i18n.T("Servis çalışmaya devam eder", "The service keeps running"))
 	set(a.mShutdown, i18n.T("Servisi kapat ve çık", "Shut down the service and quit"), i18n.T("Servisi durdurur ve simgeyi kapatır", "Stops the service and closes the icon"))
 }
 
@@ -248,13 +386,6 @@ func (a *app) menuLoop() {
 			}
 		case <-a.mPanel.ClickedCh:
 			openURL(a.panelURL)
-		case <-a.mHide.ClickedCh:
-			if confirm("AutoDPI", i18n.T("Simge gizlenecek ve açılışta da gelmeyecek. AutoDPI arka planda çalışmaya devam eder.\n\nSimgeyi geri getirmek için Başlat menüsünden AutoDPI'yi açın.",
-				"The icon goes away and does not come back at sign-in. AutoDPI keeps running in the background.\n\nOpen AutoDPI from the Start menu to bring the icon back.")) {
-				a.hideIcon()
-			}
-		case <-a.mQuit.ClickedCh:
-			a.quit()
 		case <-a.mShutdown.ClickedCh:
 			if err := ipc.Call(a.sock, ipc.Request{Cmd: "maint", Action: "shutdown"}, nil, 20*time.Second); err != nil {
 				confirm("AutoDPI", i18n.T("Servis kapatılamadı: ", "The service did not shut down: ")+err.Error())
@@ -313,11 +444,28 @@ func (a *app) refresh() {
 	}
 
 	answered := state != "unreachable" && state != "busy" && state != "denied"
-	if answered {
+	// Started for an error: once the service is working again (not just
+	// trying again: "starting"), with the window closed and nothing under
+	// way, the icon goes again if it was hidden. If it was not (closed, or
+	// this copy got in before the one sign-in starts), it stays.
+	if a.problem.Load() && fixedState(state) && !a.windowOpen() && a.busy.Load() == 0 {
+		if loadSettings().Hidden {
+			a.quit()
+			return
+		}
+		a.problem.Store(false)
+	}
+	if answered && a.upd == nil { // the installed icon announces updates, not a copy beside it
 		a.followUpdate(st)
 	}
 
+	// Before the install there is no service to start: say so, and offer
+	// nothing that cannot work.
+	installed := state != "unreachable" || service.Describe() != ""
 	tip := "AutoDPI: " + stateTitle(state)
+	if !installed {
+		tip = "AutoDPI: " + i18n.T("Kurulu değil", "Not installed")
+	}
 	if st.Detail != "" {
 		tip += "\n" + st.Detail
 	}
@@ -332,7 +480,7 @@ func (a *app) refresh() {
 		systray.SetIcon(trayIcon("unreachable"))
 		a.mToggle.Hide()
 		a.mShutdown.Disable()
-		if state == "unreachable" {
+		if state == "unreachable" && installed {
 			a.mStart.Show() // only where starting it can help
 		} else {
 			a.mStart.Hide()
@@ -345,7 +493,7 @@ func (a *app) refresh() {
 	a.mShutdown.Enable()
 	if state == "paused" {
 		a.mToggle.SetTitle(i18n.T("Sürdür", "Resume"))
-		a.mToggle.SetTooltip(i18n.T("Bypass'ı yeniden aç", "Switch the bypass back on"))
+		a.mToggle.SetTooltip(i18n.T("Engel aşmayı yeniden aç", "Switch the bypass back on"))
 	} else {
 		a.mToggle.SetTitle(i18n.T("Duraklat", "Pause"))
 		a.mToggle.SetTooltip(i18n.T("Tüm trafiği serbest bırak (servis açık kalır)", "Let all traffic go (the service stays on)"))
@@ -388,6 +536,13 @@ func (a *app) followUpdate(st status) {
 // relaunch hands over to the updated tray app: it frees the one-icon lock,
 // starts the new file and closes this icon.
 func (a *app) relaunch() {
+	// One started for an error leaves instead: --restarted is an ordinary
+	// start, which would unhide the icon for good. The updated service
+	// brings the new one back if the error goes on.
+	if a.problem.Load() {
+		a.quit()
+		return
+	}
 	cmd := exec.Command(a.self, "--restarted")
 	if err := cmd.Start(); err != nil {
 		return
@@ -416,7 +571,16 @@ func (a *app) openNotes() error {
 // lives in its own process; a hidden one is reused while it lingers.
 func (a *app) togglePopup() {
 	_, _, _ = pAllowSetForeground.Call(asfwAny) // let the popup take the focus our click gave us
-	if h := findWindow(popupClass); h != 0 {
+	// The installed icon's window has the same class: a copy updating it
+	// keeps to its own window, which stays open until it is closed.
+	if a.upd != nil {
+		if a.updOpen.Swap(true) {
+			if h := findWindow(setupClass); h != 0 {
+				postMessage(h, msgShow) // to the front
+			}
+			return
+		}
+	} else if h := findWindow(a.ownClass()); h != 0 {
 		postMessage(h, msgToggle)
 		return
 	}
@@ -424,15 +588,114 @@ func (a *app) togglePopup() {
 	if err != nil {
 		return
 	}
-	cmd := exec.Command(self, "--popup", a.miniURL)
+	args := []string{"--popup", a.miniURL}
+	setup := a.setupMode()
+	a.winClass.Store(popupClass)
+	if setup {
+		args = append(args, "--window")
+		a.winClass.Store(setupClass)
+	}
+	cmd := exec.Command(self, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := cmd.Start(); err == nil {
-		go func() { _ = cmd.Wait() }()
+	if err := cmd.Start(); err != nil {
+		a.updOpen.Store(false)
+		return
+	}
+	go func() {
+		_ = cmd.Wait()
+		a.updOpen.Store(false)
+		closedAt := setupErrCount()
+		// Closing the setup window closes the setup: an icon left behind by
+		// a program that was never installed only puzzles. A trial that is
+		// running stops by itself all the same. Not when the window could
+		// not be made (no WebView2: the page opened in the browser, served
+		// by this program), and not in the middle of an install: that one
+		// hands over to the installed icon when it is done, and one that
+		// failed shows the window again with what went wrong.
+		if !setup || cmd.ProcessState.ExitCode() != 0 {
+			return
+		}
+		for a.busy.Load() > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if !a.setupMode() {
+			return
+		}
+		// Again only for an action that failed after the window was closed
+		// (closed during an install, say). One that failed while it was
+		// open has been seen: reopening it brought the window back each
+		// time it was closed.
+		if setupErrCount() > closedAt {
+			a.togglePopup()
+			return
+		}
+		a.quit()
+	}()
+}
+
+// setupMode reports whether this is "AutoDPI Setup.exe" from the unpacked
+// folder with nothing installed yet: its window is then an ordinary one.
+func (a *app) setupMode() bool {
+	return a.inFolder() && (service.Describe() == "" || a.upd != nil)
+}
+
+// showPopup opens the window, or brings it forward when it is open.
+func (a *app) showPopup() {
+	if h := findWindow(a.ownClass()); h != 0 {
+		_, _, _ = pAllowSetForeground.Call(asfwAny)
+		postMessage(h, msgShow)
+		return
+	}
+	a.togglePopup()
+}
+
+// ownClass is the class of this copy's window: the installed icon's and a
+// setup or update copy's are told apart by it.
+func (a *app) ownClass() string {
+	if c, ok := a.winClass.Load().(string); ok {
+		return c
+	}
+	if a.setupMode() {
+		return setupClass
+	}
+	return popupClass
+}
+
+// fixedState reports whether a state ends an error for the icon started for
+// it (the service's troubleOver, for what the tray sees).
+func fixedState(state string) bool {
+	switch state {
+	case "active", "paused", "standby", "offline":
+		return true
+	}
+	return false
+}
+
+// windowOpen reports whether this copy's window is on the screen.
+func (a *app) windowOpen() bool {
+	h := findWindow(a.ownClass())
+	if h == 0 {
+		return false
+	}
+	r, _, _ := pIsWindowVisible.Call(uintptr(h))
+	return r != 0
+}
+
+// openedByHand: AutoDPI was opened from the Start menu while this copy ran.
+// One started for an error stays from now on, and the icon is no longer
+// hidden at sign-in.
+func (a *app) openedByHand() {
+	if a.problem.Swap(false) {
+		st := loadSettings()
+		if st.Hidden {
+			st.Hidden = false
+			_ = st.save()
+		}
 	}
 }
 
 func (a *app) closePopup() {
-	if h := findWindow(popupClass); h != 0 {
+	if h := findWindow(a.ownClass()); h != 0 {
 		postMessage(h, msgHide)
 	}
 }
@@ -440,12 +703,18 @@ func (a *app) closePopup() {
 // hideIcon removes the icon until the user opens AutoDPI from the Start menu:
 // sign-in starts this program with --autostart, which then exits at once.
 func (a *app) hideIcon() {
-	_ = settings{Hidden: true}.save()
+	// A setup or update copy only closes: the setting is the installed
+	// icon's, which would stay hidden at the next sign-in.
+	if !a.inFolder() {
+		st := loadSettings()
+		st.Hidden = true
+		_ = st.save()
+	}
 	a.quit()
 }
 
 func (a *app) quit() {
-	if h := findWindow(popupClass); h != 0 {
+	if h := findWindow(a.ownClass()); h != 0 {
 		postMessage(h, wmClose)
 	}
 	systray.Quit()
@@ -495,6 +764,14 @@ func newSignalWindow(a *app) {
 func signalProc(hwnd, m, wp, lp uintptr) uintptr {
 	if uint32(m) == msgToggle && signalApp != nil {
 		go signalApp.togglePopup()
+		return 0
+	}
+	if uint32(m) == msgShow && signalApp != nil {
+		go signalApp.showPopup()
+		return 0
+	}
+	if uint32(m) == msgByHand && signalApp != nil {
+		signalApp.openedByHand()
 		return 0
 	}
 	r, _, _ := pDefWindowProc.Call(hwnd, m, wp, lp)

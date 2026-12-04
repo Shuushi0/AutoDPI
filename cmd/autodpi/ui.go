@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -9,13 +10,20 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/Shuushi0/AutoDPI/internal/doctor"
+	"github.com/Shuushi0/AutoDPI/internal/embedded"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
+	"github.com/Shuushi0/AutoDPI/internal/lab"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
+	"github.com/Shuushi0/AutoDPI/internal/report"
 	"github.com/Shuushi0/AutoDPI/internal/service"
+	"github.com/Shuushi0/AutoDPI/internal/sysx"
 	"github.com/Shuushi0/AutoDPI/internal/ui"
 )
 
@@ -24,6 +32,7 @@ func runUI(args []string) {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	noOpen := fs.Bool("no-open", false, i18n.T("tarayıcıyı açma, yalnızca adresi yazdır", "do not open the browser, print the address only"))
 	withService := fs.Bool("with-service", false, i18n.T("servis durunca bu da kapansın (deneme çalıştırması için)", "stop when the service stops (for a trial run)"))
+	idle := fs.Duration("idle", 0, i18n.T("bunu başlatan program kapandıktan sonra sayfa bu kadar süre hiçbir şey istemezse kapan (0: hiç)", "once the program that started this has gone, stop when the page has asked for nothing this long (0: never)"))
 	parseFlags(fs, args)
 
 	p := paths.Default()
@@ -36,6 +45,47 @@ func runUI(args []string) {
 	if p.System && service.Describe() != "" {
 		srv.Tray = map[string]func() error{"start-service": ui.StartService}
 	}
+	srv.Doctor = func() []ui.Check {
+		var out []ui.Check
+		for _, c := range doctor.Run(p) {
+			out = append(out, ui.Check{Name: c.Name, OK: c.OK, Info: c.Info, Detail: c.Detail})
+		}
+		return out
+	}
+	srv.Lab = func(ctx context.Context, host string) (string, error) {
+		bins, err := embedded.Prepare(embedded.ToolDir(p.Bin))
+		if err != nil {
+			return "", err
+		}
+		var buf bytes.Buffer
+		cctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancel()
+		if err := lab.Run(cctx, lab.Options{Hosts: []string{host}, Bins: bins, Self: self(), Out: &buf}); err != nil {
+			return "", err
+		}
+		return buf.String(), nil
+	}
+	if runtime.GOOS == "windows" {
+		srv.Conflict = func() string { name, _ := sysx.ConflictingTool(); return name }
+		srv.StopConflicts = func() error { _, err := service.StopConflicts(); return err }
+	}
+	// The menu bar app's colored-icon choice lives in its preferences; the
+	// page runs as the same user (the app starts it), never under sudo,
+	// where it would be root's preferences.
+	if runtime.GOOS == "darwin" && os.Geteuid() != 0 {
+		srv.MenuBar = menuBar
+		srv.SetMenuBar = setMenuBar
+	}
+	srv.Report = func(ctx context.Context) (string, error) {
+		logs := []string{service.LogPath(p), service.LogPath(p) + ".1"}
+		if runtime.GOOS == "windows" {
+			logs = append(logs, filepath.Join(filepath.Dir(self()), "deneme.log")) // the trial's, beside the program
+		}
+		if runtime.GOOS == "darwin" {
+			logs = append(logs, "/var/log/autodpi.crash.log")
+		}
+		return report.Write(ctx, filepath.Join(report.Dir(), report.Name()), self(), logs)
+	}
 	ln, url, err := srv.Listen()
 	if err != nil {
 		die(i18n.T("arayüz dinlenemedi: %v", "the page cannot listen: %v"), err)
@@ -43,6 +93,32 @@ func runUI(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() { <-ctx.Done(); ln.Close() }()
+	// The macOS app that started this page may quit while the page is open
+	// (the icon hidden): the page goes on, and the pipe it wrote its address
+	// to is gone. Nothing more is printed then, but a write must not kill it.
+	signal.Ignore(syscall.SIGPIPE)
+	if *idle > 0 {
+		// Only once the app that started the page has gone (the icon hidden,
+		// or gone again after an error): while it runs the page lives as
+		// long as it does, even in a tab that has not asked for anything for
+		// an hour (a hidden tab does not poll).
+		parent := os.Getppid()
+		go func() {
+			t := time.NewTicker(min(*idle/4, time.Minute))
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if os.Getppid() != parent && srv.IdleFor() > *idle {
+						stop()
+						return
+					}
+				}
+			}
+		}()
+	}
 	if *withService {
 		// A trial run opens the page beside a service that lives for five
 		// minutes. Left to itself the page's process stayed behind, hidden,
@@ -110,4 +186,31 @@ func browserCommand(goos, url string) (string, []string) {
 		return exe, []string{"url.dll,FileProtocolHandler", url}
 	}
 	return "/usr/bin/open", []string{url}
+}
+
+// The macOS app's preferences domain and the keys of its menu bar looks
+// (Store.swift colorIconKey, stateTextKey).
+const appDomain = "com.autodpi.menubar"
+
+var menuBarKeys = map[string]string{"color": "colorIcon", "text": "stateText"}
+
+func menuBar() map[string]bool {
+	out := map[string]bool{}
+	for name, key := range menuBarKeys {
+		b, err := exec.Command("/usr/bin/defaults", "read", appDomain, key).Output()
+		out[name] = err == nil && strings.TrimSpace(string(b)) == "1"
+	}
+	return out
+}
+
+func setMenuBar(name string, on bool) error {
+	key, ok := menuBarKeys[name]
+	if !ok {
+		return fmt.Errorf("unknown menu bar setting %q", name)
+	}
+	out, err := exec.Command("/usr/bin/defaults", "write", appDomain, key, "-bool", strconv.FormatBool(on)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

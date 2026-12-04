@@ -26,6 +26,21 @@ export GOENV=off GOFIPS140=off GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0 GO
 mkdir -p internal/embedded/payload "$(dirname "$OUT")"
 cp bin/sing-box.exe bin/ciadpi.exe internal/embedded/payload/
 scripts/gen-payload-hashes.sh 'embedbins && windows' payload_hashes_windows_gen.go sing-box.exe ciadpi.exe
+# The programs' icon and details (name, version) for Explorer, Task Manager
+# and Settings > Apps, which showed a blank icon. The manifest also says
+# "run as the user who started it", so Windows does not take
+# "AutoDPI Setup.exe" for an installer by its name.
+RES=$(mktemp -d)
+trap 'rm -rf "$RES"; rm -f cmd/autodpi/rsrc_windows_amd64.syso cmd/autodpi-tray/rsrc_windows_amd64.syso' EXIT
+go run ./cmd/autodpi-tray --write-icon "$RES/autodpi.ico"
+VER=$(awk -F'"' '/^const Version/ {print $2}' internal/version/version.go)
+winres() { # dir manifest description filename
+    (cd "$1" && go run github.com/tc-hib/go-winres@v0.3.3 simply --arch amd64 --out rsrc --icon "$RES/autodpi.ico" \
+        --manifest "$2" --product-name AutoDPI --file-description "$3" --original-filename "$4" \
+        --product-version "$VER" --file-version "$VER")
+}
+winres cmd/autodpi cli "AutoDPI" autodpi.exe
+winres cmd/autodpi-tray gui "AutoDPI" autodpi-tray.exe
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embedbins -trimpath -ldflags "-s -w" -o "$OUT" ./cmd/autodpi
 # The notification-area app: a GUI-subsystem binary (no console window), next
 # to autodpi.exe so `autodpi install` finds and installs it.

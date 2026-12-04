@@ -164,6 +164,8 @@ body.page {
 .page .foot { text-align: center; font-size: 12px; color: var(--muted); padding: 0 16px 28px; }
 
 /* hero: the state, large, and the traffic under it */
+.trialstrip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-top: 16px; padding: 10px 12px; border-radius: 12px; background: var(--acc-soft); font-size: 13px; }
+.trialstrip span { flex: 1 1 220px; }
 .hero { grid-column: 1 / -1; border-radius: 20px; padding: 24px 28px 22px; background: linear-gradient(118deg, color-mix(in srgb, var(--sc) 17%, var(--surface)) 0%, var(--surface) 56%); border: 1px solid color-mix(in srgb, var(--sc) 30%, var(--hair)); box-shadow: var(--shadow); }
 .hero-top { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
 .page .sbadge.lg { width: 60px; height: 60px; box-shadow: 0 4px 14px color-mix(in srgb, var(--sc) 40%, transparent); } .page .sbadge.lg svg { width: 29px; height: 29px; }
@@ -238,6 +240,24 @@ body.page {
 .grow { flex: 1 1 220px; }
 .addbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .addbar .grow { flex: 1 1 240px; }
+.checkout { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); }
+.checkhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; font-size: 13.5px; }
+.checkhead b { font-weight: 650; }
+.checkhead b.ok { color: var(--c-green); } .checkhead b.bad { color: var(--c-red); } .checkhead b.warn { color: var(--c-orange, var(--muted)); }
+.checkrows { list-style: none; margin: 8px 0 0; padding: 0; font-size: 12px; color: var(--muted); }
+.checkrows li { padding: 1px 0; overflow-wrap: anywhere; }
+.checkact { margin-top: 10px; } .checkact:empty { display: none; }
+.urows li { align-items: center; }
+.labout { margin: 10px 0 0; padding: 10px 12px; border-radius: 9px; background: var(--fill); font-size: 12px; line-height: 1.5; overflow-x: auto; white-space: pre; max-height: 420px; }
+.drows li { align-items: baseline; }
+.drows .dmark { width: 16px; flex: none; font-weight: 700; }
+.drows .dmark.ok { color: var(--c-green); } .drows .dmark.bad { color: var(--c-red); } .drows .dmark.info { color: var(--muted); }
+.drows .dname { flex: none; width: 210px; font-weight: 600; }
+.drows .ddet { flex: 1; min-width: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 720px) { .drows li { flex-wrap: wrap; } .drows .dname { width: auto; } .drows .ddet { flex-basis: 100%; } }
+.urows .uhost { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.urows .udet { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.urows .utime { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .addlbl { font-size: 14px; font-weight: 650; margin-right: 6px; white-space: nowrap; }
 .tablewrap { overflow-x: auto; }
 .page .tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
@@ -288,6 +308,7 @@ body.page {
 .mlist li:first-child { border-top: 0; padding-top: 2px; }
 .mlist .t { flex: 1; min-width: 0; } .mlist b { display: block; font-size: 13.5px; font-weight: 600; } .mlist small { display: block; color: var(--muted); font-size: 12.5px; }
 .mlist .btn { min-width: 92px; }
+.mlist .maintsel { flex: 0 0 auto; }
 
 /* log tab */
 .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }

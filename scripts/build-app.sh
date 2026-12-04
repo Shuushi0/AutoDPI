@@ -18,7 +18,10 @@ SDK=$(xcrun --show-sdk-path 2>/dev/null) || { echo "no macOS SDK found (xcrun --
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/autodpi-app.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-ARCHS=${ARCHS:-"arm64 x86_64"}
+# Apple Silicon only, as the service program the app carries is: built for
+# Intel too, the app opened there and its Install button failed. Now macOS
+# itself says that this Mac cannot run it.
+ARCHS=${ARCHS:-"arm64"}
 BUILT=()
 for arch in $ARCHS; do
     echo "• swiftc ($arch)"
@@ -50,6 +53,16 @@ fi
 cp "$SRC/Info.plist" "$APP/Contents/Info.plist"
 cp "$WORK/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# The app carries the service program: its Install button runs it, so nobody
+# has to open a Terminal. Built by scripts/build.sh; without it the app is
+# built all the same and says that it has no installer.
+if [ -x dist/autodpi ] && [ "${APP_WITHOUT_PROGRAM:-}" != 1 ]; then
+    cp dist/autodpi "$APP/Contents/Resources/autodpi"
+    cp scripts/restore-network.sh "$APP/Contents/Resources/restore-network.sh"
+    echo "  carries: dist/autodpi ($(du -h dist/autodpi | cut -f1 | tr -d ' '))"
+else
+    echo "  carries no service program (run scripts/build.sh first)" >&2
+fi
 # Ad-hoc signature: enough for a locally built app to launch.
 codesign --force --sign - "$APP" >/dev/null 2>&1
 codesign --verify --strict "$APP"

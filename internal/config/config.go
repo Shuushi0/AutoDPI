@@ -43,6 +43,12 @@ type Config struct {
 	// corp.example.com) whose DNS questions go to the network's own resolver,
 	// on top of the built-in local suffixes (.local, .lan, .corp, ...).
 	LocalDomains []string `json:"local_domains"`
+	// DirectDomains are sites AutoDPI leaves alone: connections to them, and
+	// to every name under them, go out as they are, past the observer and
+	// the engines, and are never listed. For the site or program that does
+	// not get along with being relayed (a bank, a school portal, a game's
+	// own checks), where the only way out used to be pausing everything.
+	DirectDomains []string `json:"direct_domains"`
 	// IPv4Only suppresses AAAA answers so every flow is captured by the v4 TUN.
 	IPv4Only bool `json:"ipv4_only"`
 	// RetestHours is how often listed domains are re-checked for lifted blocks.
@@ -136,6 +142,9 @@ func parse(b []byte, name string) (Config, error) {
 	for i, d := range c.LocalDomains {
 		c.LocalDomains[i] = NormalizeSuffix(d)
 	}
+	for i, d := range c.DirectDomains {
+		c.DirectDomains[i] = NormalizeSuffix(d)
+	}
 	c.repair()
 	var keys map[string]json.RawMessage
 	if json.Unmarshal(b, &keys) == nil {
@@ -194,6 +203,11 @@ func (c Config) Validate() error {
 			return fmt.Errorf(i18n.T("config: local_domains içindeki %q bir alan adı değil", "config: local_domains entry %q is not a domain name"), d)
 		}
 	}
+	for _, d := range c.DirectDomains {
+		if !validSuffix(d) || !strings.Contains(d, ".") {
+			return fmt.Errorf(i18n.T("config: direct_domains içindeki %q bir alan adı değil (ör. banka.com.tr)", "config: direct_domains entry %q is not a domain name (for example bank.example.com)"), d)
+		}
+	}
 	if c.Language != "" && i18n.Normalize(c.Language) == "" {
 		return errors.New(i18n.T(`config: language "tr", "en" ya da boş (sistemin dili) olmalı`, `config: language must be "tr", "en" or empty (the system's)`))
 	}
@@ -211,7 +225,7 @@ func (c Config) Validate() error {
 	}
 	// It is sent as a TLS server name: a host name and nothing else (a port,
 	// a space or a label of 300 characters is none).
-	if c.SpoofSNI != "" && !ValidHostname(c.SpoofSNI) {
+	if c.SpoofSNI != "" && !ValidSNI(c.SpoofSNI) {
 		return fmt.Errorf(i18n.T("config: spoof_sni %q geçerli bir alan adı değil", "config: spoof_sni %q is not a valid host name"), c.SpoofSNI)
 	}
 	return nil
@@ -239,7 +253,7 @@ func (c *Config) repair() {
 	if sni := strings.TrimSuffix(strings.TrimSpace(c.SpoofSNI), "."); sni != c.SpoofSNI {
 		c.SpoofSNI = sni
 	}
-	if c.SpoofSNI != "" && !ValidHostname(c.SpoofSNI) {
+	if c.SpoofSNI != "" && !ValidSNI(c.SpoofSNI) {
 		warn("spoof_sni %q is not a host name; using %s", c.SpoofSNI, Default().SpoofSNI)
 		c.SpoofSNI = Default().SpoofSNI
 	}
@@ -265,6 +279,21 @@ func (c *Config) repair() {
 			warn("local_domains entry %q is a public suffix: every name under it is asked of the network's own DNS", d)
 		}
 	}
+}
+
+// CheckDirectDomain is the settings page's check of a direct_domains entry
+// the user adds: a site's name, and not a public suffix ("com.tr" would take
+// every site under it away from AutoDPI, which then does nothing there).
+func CheckDirectDomain(d string) error {
+	name := NormalizeSuffix(d)
+	if !validSuffix(name) || !strings.Contains(name, ".") {
+		return fmt.Errorf(i18n.T("config: direct_domains içindeki %q bir alan adı değil (ör. banka.com.tr)", "config: direct_domains entry %q is not a domain name (for example bank.example.com)"), d)
+	}
+	if suffix, icann := publicsuffix.PublicSuffix(name); icann && suffix == name {
+		return fmt.Errorf(i18n.T("config: direct_domains içindeki %q genel bir alan adı uzantısı; altındaki bütün siteler AutoDPI'ın dışında kalırdı. Sitenin kendi adını yazın (ör. banka.com.tr)",
+			"config: direct_domains entry %q is a public suffix; every site under it would be left out of AutoDPI. Enter the site's own name (for example bank.example.com)"), d)
+	}
+	return nil
 }
 
 // CheckLocalDomain is the settings page's check of a local_domains entry the
@@ -327,4 +356,14 @@ func validSuffix(s string) bool {
 		}
 	}
 	return true
+}
+
+// ValidSNI is a host name a decoy can carry: letters in its last label,
+// not "4" or an address (the settings page saved "4" without a word).
+func ValidSNI(s string) bool {
+	if !ValidHostname(s) {
+		return false
+	}
+	last := s[strings.LastIndex(s, ".")+1:]
+	return strings.ContainsFunc(last, func(r rune) bool { return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' })
 }

@@ -168,7 +168,7 @@ func TestSpoofEngineRoutes(t *testing.T) {
 	}
 	n := 0
 	for _, r := range cfg.Route.Rules {
-		if r["tls_spoof"] == "www.google.com" && r["tls_spoof_method"] == "wrong-sequence" && r["action"] == "route-options" {
+		if r["tls_spoof"] == "www.google.com" && r["tls_spoof_method"] == "wrong-ack" && r["action"] == "route-options" {
 			n++
 		}
 	}

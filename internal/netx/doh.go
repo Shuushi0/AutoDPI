@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,12 @@ type DoH struct {
 	Client  *http.Client
 	Bases   []string      // https://1.1.1.1, https://1.0.0.1
 	Attempt time.Duration // per-server limit, default 4s
+	// Trace are the hosts PublicIP asks when none of Bases told it: the
+	// trace page is Cloudflare's own, and resolvers of another service
+	// (doh_servers) do not have it. Without an address the network could not
+	// be told from another one behind the same kind of router, and what was
+	// learned on it stayed with the router instead of the provider.
+	Trace []string
 
 	mu    sync.Mutex
 	last  int                   // index into Bases of the server that answered last
@@ -73,9 +80,13 @@ func NewDoHServers(d *Dialer, servers []string) *DoH {
 			doh.mu.Unlock()
 			return tc, nil
 		},
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   5 * time.Second,
-		ResponseHeaderTimeout: 5 * time.Second,
+		ForceAttemptHTTP2: true,
+		// Each request is held to its caller's limit (each's wait); these
+		// only catch what has none. At 5 s they cut off the health check's
+		// longer waits on a slow line (a phone's hotspot answering in 6 s):
+		// every request failed at 5 s, whatever it was given.
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
 		MaxIdleConns:          4,
 		// Longer than the daemon's 30s health period, so a check reuses the
 		// HTTP/2 connection instead of a new TLS handshake each time.
@@ -99,6 +110,9 @@ func NewDoHServers(d *Dialer, servers []string) *DoH {
 	}
 	doh.Client = &http.Client{Transport: tr}
 	doh.Bases = bases
+	for _, s := range DefaultDoHServers {
+		doh.Trace = append(doh.Trace, "https://"+HostForURL(s))
+	}
 	return doh
 }
 
@@ -165,6 +179,12 @@ type definitive struct{ error }
 
 func (e definitive) Unwrap() error { return e.error }
 
+// answered marks a failure that came as a reply (an HTTP status, a DNS error
+// code): the server is there and the connection to it works.
+type answered struct{ error }
+
+func (e answered) Unwrap() error { return e.error }
+
 func (d *DoH) attempt() time.Duration {
 	if d.Attempt > 0 {
 		return d.Attempt
@@ -172,9 +192,13 @@ func (d *DoH) attempt() time.Duration {
 	return 4 * time.Second
 }
 
-// each runs fn against the servers until one gives a final result. It
-// returns every server's error when all fail.
-func (d *DoH) each(ctx context.Context, fn func(ctx context.Context, base string) error) error {
+// each runs fn against the servers until one gives a final result, giving
+// each server at most wait (0 means attempt). It returns every server's error
+// when all fail.
+func (d *DoH) each(ctx context.Context, wait time.Duration, fn func(ctx context.Context, base string) error) error {
+	if wait <= 0 {
+		wait = d.attempt()
+	}
 	n := len(d.Bases)
 	if n == 0 {
 		return errors.New("doh: no servers configured")
@@ -183,11 +207,15 @@ func (d *DoH) each(ctx context.Context, fn func(ctx context.Context, base string
 	first := d.last % n
 	d.mu.Unlock()
 	var errs []error
+	silent := true // no server said anything at all
 	for i := 0; i < n; i++ {
 		idx := (first + i) % n
-		actx, cancel := context.WithTimeout(ctx, d.attempt())
+		actx, cancel := context.WithTimeout(ctx, wait)
 		err := fn(actx, d.Bases[idx])
 		cancel()
+		if errors.As(err, new(answered)) {
+			silent = false
+		}
 		var def definitive
 		if err == nil || errors.As(err, &def) {
 			d.mu.Lock()
@@ -206,16 +234,17 @@ func (d *DoH) each(ctx context.Context, fn func(ctx context.Context, base string
 	// Every server failed: if that was a connection gone dead without a
 	// word, the next lookup must not be handed the same one. Not when it was
 	// the caller that gave up: that says nothing about the connections, and
-	// other lookups may be using them.
-	if ctx.Err() == nil {
+	// other lookups may be using them. And not when a server replied, with
+	// whatever it was: its connection is alive.
+	if ctx.Err() == nil && silent {
 		d.Reset()
 	}
 	return errors.Join(errs...)
 }
 
-func (d *DoH) query(ctx context.Context, name, typ string) ([]dohAnswer, error) {
+func (d *DoH) query(ctx context.Context, name, typ string, wait time.Duration) ([]dohAnswer, error) {
 	var ans []dohAnswer
-	err := d.each(ctx, func(ctx context.Context, base string) error {
+	err := d.each(ctx, wait, func(ctx context.Context, base string) error {
 		var err error
 		ans, err = d.queryOne(ctx, base, name, typ)
 		return err
@@ -236,7 +265,7 @@ func (d *DoH) queryOne(ctx context.Context, base, name, typ string) ([]dohAnswer
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("doh: HTTP %d", resp.StatusCode)
+		return nil, answered{fmt.Errorf("doh: HTTP %d", resp.StatusCode)}
 	}
 	var body struct {
 		Status int         `json:"Status"`
@@ -250,14 +279,20 @@ func (d *DoH) queryOne(ctx context.Context, base, name, typ string) ([]dohAnswer
 	case 3: // NXDOMAIN: the name does not exist, whoever is asked
 		return nil, definitive{fmt.Errorf("doh: rcode %d for %s", body.Status, name)}
 	default: // SERVFAIL, REFUSED...: another resolver may do better
-		return nil, fmt.Errorf("doh: rcode %d for %s", body.Status, name)
+		return nil, answered{fmt.Errorf("doh: rcode %d for %s", body.Status, name)}
 	}
 	return body.Answer, nil
 }
 
 // LookupIPv4 returns the A records for name.
 func (d *DoH) LookupIPv4(ctx context.Context, name string) ([]netip.Addr, error) {
-	ans, err := d.query(ctx, name, "A")
+	return d.LookupIPv4Within(ctx, name, 0)
+}
+
+// LookupIPv4Within is LookupIPv4 giving each server up to wait, for a caller
+// that has seen the line answer slowly.
+func (d *DoH) LookupIPv4Within(ctx context.Context, name string, wait time.Duration) ([]netip.Addr, error) {
+	ans, err := d.query(ctx, name, "A", wait)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +313,7 @@ func (d *DoH) LookupIPv4(ctx context.Context, name string) ([]netip.Addr, error)
 
 // LookupTXT returns the TXT strings for name with their quotes removed.
 func (d *DoH) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	ans, err := d.query(ctx, name, "TXT")
+	ans, err := d.query(ctx, name, "TXT", 0)
 	if err != nil {
 		return nil, err
 	}
@@ -294,11 +329,31 @@ func (d *DoH) LookupTXT(ctx context.Context, name string) ([]string, error) {
 // PublicIP asks Cloudflare's trace endpoint which address the world sees.
 func (d *DoH) PublicIP(ctx context.Context) (netip.Addr, error) {
 	var ip netip.Addr
-	err := d.each(ctx, func(ctx context.Context, base string) error {
+	err := d.each(ctx, 0, func(ctx context.Context, base string) error {
 		var err error
 		ip, err = d.publicIPOne(ctx, base)
 		return err
 	})
+	if err == nil || ctx.Err() != nil {
+		return ip, err
+	}
+	// None of the configured resolvers told: ask the hosts that have the
+	// page (see Trace), those not asked already.
+	for _, base := range d.Trace {
+		if slices.Contains(d.Bases, base) {
+			continue
+		}
+		actx, cancel := context.WithTimeout(ctx, d.attempt())
+		got, terr := d.publicIPOne(actx, base)
+		cancel()
+		if terr == nil {
+			return got, nil
+		}
+		err = errors.Join(err, fmt.Errorf("%s: %w", strings.TrimPrefix(base, "https://"), terr))
+		if ctx.Err() != nil {
+			break
+		}
+	}
 	return ip, err
 }
 
@@ -313,7 +368,7 @@ func (d *DoH) publicIPOne(ctx context.Context, base string) (netip.Addr, error) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return netip.Addr{}, fmt.Errorf("trace: HTTP %d", resp.StatusCode)
+		return netip.Addr{}, answered{fmt.Errorf("trace: HTTP %d", resp.StatusCode)}
 	}
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
@@ -321,5 +376,5 @@ func (d *DoH) publicIPOne(ctx context.Context, base string) (netip.Addr, error) 
 			return netip.ParseAddr(strings.TrimSpace(v))
 		}
 	}
-	return netip.Addr{}, errors.New("trace: no ip field")
+	return netip.Addr{}, answered{errors.New("trace: no ip field")}
 }

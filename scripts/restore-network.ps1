@@ -31,8 +31,8 @@ if (-not [bool](& "$env:SystemRoot\System32\whoami.exe" /groups | Select-String 
 
 # Service recovery restarts the service 10 s after any exit that is not a clean
 # stop, so force-killing it below would just bring the capture back. Turn the
-# recovery actions off first (no actions, failure flag off); `autodpi install`
-# sets them again.
+# recovery actions off first (no actions, failure flag off); the service sets
+# them again the next time it is started (service.RefreshJob).
 # (cmd /c: Windows PowerShell 5.1 drops the empty actions= argument otherwise.)
 cmd.exe /c 'sc.exe failure AutoDPI reset= 0 actions= ""' | Out-Null
 sc.exe failureflag AutoDPI 0 | Out-Null
@@ -62,12 +62,19 @@ Start-Sleep -Seconds 1
 # The wintun adapter, its routes and its DNS go away with sing-box; drop
 # anything the TUN answered from the DNS client cache.
 Clear-DnsClientCache
+# The WinDivert driver sing-box loaded for tlsspoof stays loaded until the next
+# boot otherwise. Only ours (sing-box's cache path), and not while another
+# sing-box based program runs: that one may be using it.
+$wd = Get-CimInstance Win32_SystemDriver -Filter "Name='WinDivert'" -ErrorAction SilentlyContinue
+if ($wd -and $wd.PathName -like '*\sing-box\windivert\*' -and -not (Get-Process sing-box -ErrorAction SilentlyContinue)) {
+    sc.exe stop WinDivert | Out-Null
+}
 
 # The tray app (and its window) may stay: it does not touch the network, it
 # only shows that the service is not running.
 Write-Host (T 'kalan süreçler (boş olmalı; tepsi simgesi sayılmaz):' 'remaining processes (should be empty; the tray icon does not count):')
 Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($support, 'OrdinalIgnoreCase') -and $_.ProcessName -ne 'autodpi-tray' } |
     Format-Table Id, Path
-Write-Host (T 'servis kurtarma şimdi kapalı; "autodpi install" yeniden açar (servis açılışta yine başlar).' 'service recovery is now off; "autodpi install" turns it back on (the service still starts at boot).')
+Write-Host (T 'servis kurtarma şimdi kapalı; servis yeniden başlatılınca geri açılır (servis açılışta yine başlar).' 'service recovery is now off; it comes back when the service is started again (the service still starts at boot).')
 Write-Host (T '1.1.1.1 şu arayüzden çıkıyor:' '1.1.1.1 leaves through:')
 Find-NetRoute -RemoteIPAddress 1.1.1.1 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty InterfaceAlias

@@ -60,12 +60,42 @@
   <div id="updacts" class="m-upd-a"></div>
 </section>
 
+<section id="conflictcard" class="m-card m-down m-conflict" role="alert" hidden>
+  <div class="hd"><svg><use href="#i-warn"/></svg><span id="conflicttitle"></span></div>
+  <span id="conflicttext" class="dt"></span>
+  <button id="conflictstop" type="button" class="m-btn danger"></button>
+</section>
+
+<section id="proxycard" class="m-card m-down m-conflict" role="alert" hidden>
+  <div class="hd"><svg><use href="#i-warn"/></svg><span id="proxytitle"></span></div>
+  <span id="proxytext" class="dt"></span>
+  <button id="proxyclear" type="button" class="m-btn danger">[[Proxy ayarını kapat|Turn the proxy setting off]]</button>
+</section>
+
+<section id="foldupd" class="m-card m-upd" role="status" hidden>
+  <div class="m-upd-h"><svg><use href="#k-update"/></svg><div class="m-upd-t"><b id="foldupdtitle">[[Bu klasörde daha yeni bir AutoDPI var|This folder has a newer AutoDPI]]</b><span id="foldupdtext"></span></div></div>
+  <div class="m-upd-a"><button id="foldupdbtn" type="button" class="primary">[[Güncelle|Update]]</button></div>
+</section>
+
+<section id="trialcard" class="m-card m-trial" hidden>
+  <div class="hd"><span>[[5 dakikalık deneme|Five-minute trial]]</span><b id="trialleft" aria-live="off"></b></div>
+  <span class="dt">[[Süre dolunca AutoDPI kendiliğinden kapanır ve ağ ayarlarınız eski hâline döner. Sürekli kullanmak için Şimdi kur'a basın.|When the time is up AutoDPI stops by itself and your network settings go back to what they were. To keep it, press Install Now.]]</span>
+  <div id="trialbtns" class="setup" hidden>
+    <button id="trialinstall" type="button" class="m-btn primary" title="[[Denemeyi bitirir ve kurar (yönetici izni sorulur)|Ends the trial and installs (asks for administrator permission)]]">[[Şimdi kur|Install now]]</button>
+    <button id="trialstop" type="button" class="m-btn" title="[[Denemeyi şimdi bitirir; ağ ayarlarınız eski hâline döner|Ends the trial now; your network settings go back to what they were]]">[[Denemeyi durdur|Stop the trial]]</button>
+  </div>
+</section>
+
 <section id="down" class="m-card m-down" hidden>
   <div class="hd"><svg><use href="#i-warn"/></svg><span id="downtitle">[[Servis çalışmıyor|The service is not running]]</span></div>
   <span id="downerr" class="dt"></span>
   <button id="startsvc" type="button" class="m-btn start" hidden title="[[Sistem servisini başlatır (yönetici izni sorulur)|Starts the system service (asks for administrator permission)]]"><svg><use href="#i-play"/></svg>[[Servisi başlat|Start the service]]</button>
-  <div id="installhint" class="cmd" hidden><span id="installtext" class="dt"></span><code id="installcmd"></code></div>
-  <span id="downlead" class="ft">[[Durum her 5 saniyede yeniden denenir.|The state is checked again every 5 seconds.]]</span>
+  <div id="installhint" class="cmd" hidden><span id="installtext" class="dt"></span></div>
+  <div id="setupbtns" class="setup" hidden>
+    <button id="setupinstall" type="button" class="m-btn primary" title="[[Servisi kurar (yönetici izni sorulur)|Installs the service (asks for administrator permission)]]">[[Kur|Install]]</button>
+    <button id="setuptrial" type="button" class="m-btn" hidden title="[[Kurmadan beş dakika çalıştırır; süre dolunca kendiliğinden kapanır ve her şeyi eski hâline getirir|Runs for five minutes without installing; then stops by itself and puts everything back]]">[[5 dakika dene|Try for 5 minutes]]</button>
+  </div>
+  <span id="downlead" class="ft">[[Durum birkaç saniyede bir yeniden denetlenir.|The state is checked again every few seconds.]]</span>
 </section>
 
 <div id="body" class="m-body">
@@ -113,19 +143,25 @@
 
 <footer class="m-foot">
   <div class="m-foot-row">
-    <button id="settings" type="button" class="m-btn primary" title="[[autodpi ui — ayrıntılı ayarlar tarayıcıda açılır|autodpi ui — detailed settings open in the browser]]"><svg><use href="#i-sliders"/></svg>[[Ayarları Aç|Open Settings]]</button>
+    <button id="settings" type="button" class="m-btn primary" title="[[Ayrıntılı ayarlar tarayıcıda açılır|Detailed settings open in the browser]]"><svg><use href="#i-sliders"/></svg>[[Ayarları Aç|Open Settings]]</button>
     <div class="m-menu">
-      <button id="power" type="button" class="m-icon" aria-haspopup="menu" aria-expanded="false" title="[[Servisi kapat ya da yalnızca simgeyi kapat|Shut the service down or close the icon only]]"><svg><use href="#i-power"/></svg></button>
+      <button id="power" type="button" class="m-icon" aria-haspopup="menu" aria-expanded="false" title="[[Servisi kapat ya da simgeyi gizle|Shut the service down or hide the icon]]"><svg><use href="#i-power"/></svg></button>
       <div id="powermenu" class="m-pop" role="menu" hidden>
-        <button type="button" role="menuitem" data-act="shutdown">[[Servisi kapat ve çık|Shut Down the Service and Quit]]</button>
-        <button type="button" role="menuitem" data-act="quit" data-tray>[[Yalnızca simgeyi kapat|Close the Icon Only]]</button>
-        <button type="button" role="menuitem" data-act="hide" data-tray>[[Simgeyi gizle, arka planda çalışsın|Hide the Icon, Keep Running]]</button>
+        <button type="button" role="menuitem" data-act="shutdown">[[Servisi kapat ve çık|Shut down the service and quit]]</button>
+        <button type="button" role="menuitem" data-act="hide" data-tray>[[Simgeyi gizle, arka planda çalışsın|Hide the icon, keep running]]</button>
+        <button type="button" role="menuitem" data-act="report" data-tray data-setup>[[Destek raporu oluştur|Create a support report]]</button>
+        <button type="button" role="menuitem" data-act="brake" data-tray data-setup>[[Acil fren: ağı eski hâline getir|Emergency brake: put the network back]]</button>
+        <button type="button" role="menuitem" data-act="uninstall" data-tray data-setup data-installed>[[AutoDPI'ı kaldır…|Remove AutoDPI…]]</button>
       </div>
     </div>
   </div>
   <div id="updresult" class="m-updres" role="status" hidden></div>
   <div class="m-verrow"><span id="updated" class="m-version"></span><button id="updcheck" type="button" class="m-link" hidden>[[Güncellemeleri denetle|Check for updates]]</button></div>
 </footer>
+
+<div id="ask" class="m-ask" role="dialog" aria-modal="true" aria-labelledby="asktext" hidden>
+  <div class="m-askbox"><p id="asktext"></p><label id="askcheck" class="m-askcheck" hidden><input id="askcheckbox" type="checkbox"> <span id="askchecktext"></span></label><div id="askbtns"></div></div>
+</div>
 
 <script src="common.js?t={{TOKEN}}"></script>
 <script src="mini.js?t={{TOKEN}}"></script>

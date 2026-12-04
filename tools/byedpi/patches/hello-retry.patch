@@ -1,0 +1,134 @@
+AutoDPI's change to byedpi 0.17.3 (ciadpi): the ClientHello a client sends
+again after a HelloRetryRequest gets the same desync as the first one.
+
+ciadpi desyncs only the first round of a connection. After a
+HelloRetryRequest the client sends its ClientHello again in the next round,
+usually right after a ChangeCipherSpec record (in the same write or its own),
+and it went out untouched: the DPI box read the server name in it and reset
+the connection (issue #2, Discord). With this change, a group that desyncs
+round 1 also desyncs a ClientHello in a later round; a ChangeCipherSpec record
+in front of it is skipped when looking for the server name, and positions are
+counted from the ClientHello.
+
+Applied by scripts/build-byedpi.sh; the same change is offered upstream as
+https://github.com/hufrea/byedpi/pull/428, and deleted here once a release
+has it.
+
+diff --git a/desync.c b/desync.c
+index ba7885c..7c20f36 100644
+--- a/desync.c
++++ b/desync.c
+@@ -532,19 +532,23 @@ ssize_t desync(struct poolhd *pool,
+     ssize_t skip = val->pair->round_sent;
+     unsigned int part_skip = val->pair->part_sent;
+     
++    size_t ccs = tls_ccs_len(buffer, *np);
++    
+     if (!skip && LOG_ENABLED) {
+-        init_proto_info(buffer, *np, &info);
++        init_proto_info(buffer + ccs, *np - ccs, &info);
+         
+         if (info.host_pos) {
+             LOG(LOG_S, "host: %.*s (%d)\n",
+-                info.host_len, buffer + info.host_pos, info.host_pos);
++                info.host_len, buffer + ccs + info.host_pos, info.host_pos);
+         } else {
+             INIT_HEX_STR(buffer, (*np > 16 ? 16 : *np));
+             LOG(LOG_S, "bytes: %s (%zd)\n", HEX_STR, *np);
+         }
+     }
+     if (!skip) {
+-        tamp(buffer, bfsize, np, &dp, &info);
++        ssize_t tn = *np - ccs;
++        tamp(buffer + ccs, bfsize - ccs, &tn, &dp, &info);
++        *np = tn + ccs;
+     }
+     ssize_t n = *np;
+     
+@@ -561,7 +565,11 @@ ssize_t desync(struct poolhd *pool,
+         }
+         curr_part++;
+         
+-        long pos = gen_offset(part.pos, part.flag, buffer, n, lp, &info);
++        long pos = gen_offset(part.pos, part.flag, 
++            buffer + ccs, n - ccs, lp > (long )ccs ? lp - ccs : 0, &info);
++        if (pos >= 0) {
++            pos += ccs;
++        }
+         pos += (long )part.s * (part.r - r);
+         
+         if (((skip && pos < skip) 
+@@ -588,7 +596,8 @@ ssize_t desync(struct poolhd *pool,
+         switch (part.m) {
+             #ifdef FAKE_SUPPORT
+             case DESYNC_FAKE:;
+-                struct packet pkt = get_tcp_fake(buffer, n, &info, &dp);
++                struct packet pkt = get_tcp_fake(
++                    buffer + ccs, n - ccs, &info, &dp);
+                 if (!pkt.data) {
+                     return -1;
+                 }
+diff --git a/extend.c b/extend.c
+index fefa16e..a69dd48 100644
+--- a/extend.c
++++ b/extend.c
+@@ -516,7 +516,20 @@ ssize_t tcp_send_hook(struct poolhd *pool,
+             return -1;
+         }
+         int r = client->round_count;
+-        if (!check_round(client->dp->rounds, r)) {
++        int *nr = client->dp->rounds;
++        bool retry = 0;
++        
++        // ClientHello again after HelloRetryRequest
++        if (r > 1 && check_round(nr, 1)) {
++            size_t ccs = tls_ccs_len(buff->data, *n);
++            retry = is_tls_chello(buff->data + ccs, *n - ccs);
++            
++            if (retry && !off) {
++                client->round_sent = 0;
++                client->part_sent = 0;
++            }
++        }
++        if (!check_round(nr, r) && !retry) {
+             skip = 1;
+         }
+         else {
+diff --git a/packets.c b/packets.c
+index 2c3f0e4..0bb638d 100644
+--- a/packets.c
++++ b/packets.c
+@@ -345,6 +345,20 @@ bool is_tls_chello(const char *buffer, size_t bsize)
+ }
+ 
+ 
++size_t tls_ccs_len(const char *buffer, size_t bsize)
++{
++    if (bsize < 6 || ANTOHS(buffer, 0) != 0x1403) {
++        return 0;
++    }
++    size_t n = 5 + ANTOHS(buffer, 3);
++    
++    if (n >= bsize || !is_tls_chello(buffer + n, bsize - n)) {
++        return 0;
++    }
++    return n;
++}
++
++
+ int parse_tls(const char *buffer, size_t bsize, char **hs)
+ {
+     if (!is_tls_chello(buffer, bsize)) {
+diff --git a/packets.h b/packets.h
+index 16f002a..6995116 100644
+--- a/packets.h
++++ b/packets.h
+@@ -26,6 +26,8 @@ int change_tls_sni(const char *host, char *buffer, ssize_t bsize, ssize_t nn);
+ 
+ bool is_tls_chello(const char *buffer, size_t bsize);
+ 
++size_t tls_ccs_len(const char *buffer, size_t bsize);
++
+ int parse_tls(const char *buffer, size_t bsize, char **hs);
+ 
+ bool is_http(const char *buffer, size_t bsize);

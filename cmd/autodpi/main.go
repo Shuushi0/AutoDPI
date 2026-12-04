@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -25,11 +27,13 @@ import (
 	"github.com/Shuushi0/AutoDPI/internal/daemon"
 	"github.com/Shuushi0/AutoDPI/internal/doctor"
 	"github.com/Shuushi0/AutoDPI/internal/embedded"
+	"github.com/Shuushi0/AutoDPI/internal/fsx"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/lab"
 	"github.com/Shuushi0/AutoDPI/internal/logx"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
+	"github.com/Shuushi0/AutoDPI/internal/report"
 	"github.com/Shuushi0/AutoDPI/internal/selfcheck"
 	"github.com/Shuushi0/AutoDPI/internal/service"
 	"github.com/Shuushi0/AutoDPI/internal/store"
@@ -37,6 +41,7 @@ import (
 	"github.com/Shuushi0/AutoDPI/internal/sysx"
 	"github.com/Shuushi0/AutoDPI/internal/ui"
 	"github.com/Shuushi0/AutoDPI/internal/update"
+	"github.com/Shuushi0/AutoDPI/internal/version"
 )
 
 const usageTR = `autodpi — yerel, şeffaf DPI-bypass servisi
@@ -54,7 +59,7 @@ Kullanım:
   autodpi add <alan-adı> [motor]   elle ekle (kalıcı, otomatik silinmez)
   autodpi remove <alan-adı>        listeden çıkar
   autodpi test <host> [--all]      hedefi şimdi doğrula (--all: bütün motorları dene)
-  autodpi pause | resume           bypass'ı durdur / sürdür
+  autodpi pause | resume           engel aşmayı durdur / sürdür
   autodpi networks                 bilinen ağlar
   autodpi log [-n 50]              olay günlüğü
   autodpi maint <eylem>            bakım (sudo gerekmez): clear-logs | restart | shutdown | flush-dns |
@@ -63,7 +68,10 @@ Kullanım:
 
 Tanı:
   autodpi doctor                   ön kontroller
+  autodpi stop-conflicts           GoodbyeDPI ve zapret'i durdur (Windows; yönetici)
   autodpi selftest                 bu kopyanın yardımcı programları bu makinede çalışıyor mu (ağa dokunmaz)
+  autodpi report [-o DOSYA]        destek raporu: durum, denetimler, liste ve günlük tek zip'te (masaüstüne
+                                   yazılır, hiçbir yere gönderilmez; açtığınız sitelerin adlarını içerir)
   autodpi ui [--no-open]           tarayıcıda ayar ve durum sayfası
   autodpi lab [host...]            hangi teknik bu ağda hangi hedefi açıyor (root gerekmez, VPN kapalı olmalı)
   autodpi version
@@ -95,7 +103,10 @@ Use:
 
 Diagnostics:
   autodpi doctor                   pre-flight checks
+  autodpi stop-conflicts           stop GoodbyeDPI and zapret (Windows; administrator)
   autodpi selftest                 do this copy's helper programs work on this machine (touches no network)
+  autodpi report [-o FILE]         support report: status, checks, the list and the log in one zip (written
+                                   to the desktop, sent nowhere; it holds the names of sites you opened)
   autodpi ui [--no-open]           settings and status page in the browser
   autodpi lab [host...]            which technique opens which target on this network (no root, VPN must be off)
   autodpi version
@@ -110,7 +121,47 @@ func main() {
 		fmt.Fprint(os.Stderr, usage())
 		os.Exit(2)
 	}
+	// Internal: `autodpi logged FILE command...` runs that command with
+	// everything it prints going to FILE. The apps' own windows use it for
+	// what needs an administrator (install, uninstall): a program started
+	// through the Windows permission prompt gives back an exit code and
+	// nothing else, and "it failed, code 1" is no answer to show someone.
+	// In this very process, not in a child: uninstall ends every process
+	// named autodpi.exe, and a parent waiting for it went down with them,
+	// so a removal that had gone through was reported as failed.
+	if os.Args[1] == "logged" {
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, "usage: autodpi logged FILE command [args...]")
+			os.Exit(2)
+		}
+		f, err := os.OpenFile(os.Args[2], os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Stdout, os.Stderr = f, f
+		os.Args = append(os.Args[:1:1], os.Args[3:]...)
+	}
 	cmd, args := os.Args[1], os.Args[2:]
+	// A command that parses no flags used to ignore what followed it:
+	// `autodpi pause --help` paused the service. Asking for help prints the
+	// help, and a command that takes nothing refuses anything else.
+	switch cmd {
+	case "status", "pause", "resume", "networks", "doctor", "selftest", "add", "remove", "maint", "update", "stop-conflicts":
+		for _, a := range args {
+			if a == "-h" || a == "--help" || a == "-help" || a == "help" {
+				fmt.Print(usage())
+				return
+			}
+		}
+	}
+	switch cmd {
+	case "status", "pause", "resume", "networks", "stop-conflicts":
+		if len(args) != 0 {
+			fmt.Fprintf(os.Stderr, i18n.T("hata: autodpi %s argüman almaz (verilen: %s)\n", "error: autodpi %s takes no arguments (got: %s)\n"), cmd, strings.Join(args, " "))
+			os.Exit(2)
+		}
+	}
 	switch cmd {
 	case supervise.GuardCmd:
 		os.Exit(supervise.RunGuard(args))
@@ -141,7 +192,17 @@ func main() {
 	case "log":
 		logCmd(args)
 	case "doctor":
-		runDoctor()
+		runDoctor(args)
+	case "stop-conflicts":
+		stopConflicts()
+	case "restart-service":
+		// Internal (Windows): started by the service as it stops for a
+		// restart (service.restartLater).
+		if err := service.RestartService(); err != nil {
+			die("%v", err)
+		}
+	case "report":
+		runReport(args)
 	case "selftest":
 		selfTest()
 	case "lab":
@@ -160,8 +221,14 @@ func main() {
 		// The language the texts are in, for scripts (the Windows menu).
 		fmt.Println(i18n.Lang())
 	case "version", "--version", "-v":
-		fmt.Printf(i18n.T("autodpi %s (%s/%s, yardımcı programlar gömülü: %s)\n", "autodpi %s (%s/%s, helper binaries embedded: %s)\n"),
-			daemon.Version, runtime.GOOS, runtime.GOARCH, map[bool]string{true: i18n.T("evet", "true"), false: i18n.T("hayır", "false")}[embedded.Embedded()])
+		// The second word is the version and stays so: install reads it from
+		// the copy that is already there (installedVersion).
+		build := ""
+		if b := version.Build(); b != "" {
+			build = i18n.T(", derleme ", ", build ") + b
+		}
+		fmt.Printf(i18n.T("autodpi %s (%s/%s, yardımcı programlar gömülü: %s%s)\n", "autodpi %s (%s/%s, helper binaries embedded: %s%s)\n"),
+			daemon.Version, runtime.GOOS, runtime.GOARCH, map[bool]string{true: i18n.T("evet", "true"), false: i18n.T("hayır", "false")}[embedded.Embedded()], build)
 	case "help", "--help", "-h":
 		fmt.Print(usage())
 	default:
@@ -261,6 +328,11 @@ func runDaemon(args []string) {
 		if err != nil {
 			die(i18n.T("günlük dosyası: %v", "log file: %v"), err)
 		}
+		// The older generation and launchd's own file were written the same
+		// way; the file just opened is done by Open.
+		for _, f := range logFiles[1:] {
+			logx.Private(f)
+		}
 		defer rot.Close()
 		w = rot
 	}
@@ -275,10 +347,13 @@ func runDaemon(args []string) {
 	}
 	p := paths.Default()
 	cfg, err := config.Load(p.Config)
+	configErr := ""
 	if err != nil {
 		// A broken override file must not turn into a boot-time crash loop.
+		// It must not pass unseen either: every setting is back on its
+		// default, and only this line used to say so.
 		log.Error("config ignored, using defaults", "err", err)
-		cfg = config.Default()
+		cfg, configErr = config.Default(), err.Error()
 	}
 	for _, w := range cfg.Warnings {
 		log.Warn("config", "note", w)
@@ -298,13 +373,35 @@ func runDaemon(args []string) {
 	daemon.TuneRuntime()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// macOS: the app thrown into the Trash leaves this service running.
+	// It asks whether it should go too, and on a yes shuts down the way it
+	// always does (the resolver given back) and then removes itself.
+	var removeSelf atomic.Bool
+	var onState func(string)
+	if service.Supervised() {
+		go func() {
+			if service.WatchApp(ctx, p, log) {
+				removeSelf.Store(true)
+				stop()
+			}
+		}()
+		// A hidden icon comes back while AutoDPI is in an error.
+		onState = service.IconOnTrouble(ctx, p, log)
+	}
 	body := func(ctx context.Context) error {
-		return daemon.New(cfg, p, self(), log).Run(ctx, daemon.Options{
-			NoTun: *noTun, MaxRuntime: *dur, TestPort: *testPort, LogFiles: logFiles, Supervised: service.Supervised(),
+		err := daemon.New(cfg, p, self(), log).Run(ctx, daemon.Options{
+			NoTun: *noTun, MaxRuntime: *dur, TestPort: *testPort, LogFiles: logFiles, Supervised: service.Supervised(), ConfigErr: configErr, OnState: onState,
 		})
+		// Stopped (the emergency brake, Stop, a restart): an error that
+		// was waiting to bring the icon back is over too.
+		if onState != nil {
+			onState("stopped")
+		}
+		return err
 	}
 	// On Windows, when the Service Control Manager started us, service.Run
 	// reports to it and turns Stop/Shutdown into the end of ctx.
+	service.IsRestart = func(err error) bool { return errors.Is(err, daemon.ErrRestart) }
 	if err := service.Run(ctx, body); err != nil {
 		if errors.Is(err, daemon.ErrRestart) {
 			log.Info("daemon stopped for restart")
@@ -313,11 +410,22 @@ func runDaemon(args []string) {
 		log.Error("daemon stopped", "err", err)
 		die("%v", err)
 	}
+	if *dur > 0 && !service.Supervised() {
+		service.AfterTrial(p)
+	}
+	if removeSelf.Load() {
+		log.Info("the app was removed and the user said the service should go too: removing the service")
+		service.RemoveSelf(p)
+	}
 }
 
 func install(args []string) {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	downgrade := fs.Bool("downgrade", false, i18n.T("kurulu sürüm daha yeniyse de bu kopyayı kur", "install this copy even when the installed version is newer"))
+	// The menu bar app's Install button (macOS): the app carries this
+	// program inside it and runs it under the administrator prompt.
+	app := fs.String("app", "", i18n.T("kurulumu isteyen uygulama paketi (uygulamanın Kur düğmesi verir)", "the app bundle that asked for the install (given by the app's Install button)"))
+	uid := fs.Int("uid", 0, i18n.T("o uygulamayı çalıştıran kullanıcı", "the user that app runs as"))
 	parseFlags(fs, args)
 	if !embedded.Embedded() {
 		die(i18n.T("bu derleme yardımcı ikili dosyaları içermiyor; kurulum için scripts/build.sh ile üretilen dist/autodpi kullanın", "this build does not embed the helper binaries; install the dist/autodpi that scripts/build.sh produces"))
@@ -348,8 +456,18 @@ func install(args []string) {
 	if err := service.Install(p, self()); err != nil {
 		die("%v", err)
 	}
+	keepBrake(p, filepath.Dir(self()))
+	if *app != "" {
+		keepBrake(p, filepath.Join(*app, "Contents", "Resources"))
+	}
 	fmt.Println(i18n.T("kuruldu. Durum için: autodpi status   ·   günlük: ", "installed. State: autodpi status   ·   log: ") + service.LogPath(p))
-	switch err := service.InstallTray(p, self()); {
+	trayErr := error(nil)
+	if *app != "" {
+		trayErr = service.InstallAppFrom(p, *app, *uid)
+	} else {
+		trayErr = service.InstallTray(p, self())
+	}
+	switch err := trayErr; {
 	case err == nil:
 		fmt.Println(service.TrayInstalledText())
 	case !errors.Is(err, service.ErrTrayAbsent):
@@ -377,12 +495,51 @@ func installedVersion(exe string) string {
 	return ""
 }
 
+// brakeNames are the emergency brake scripts as the archive carries them.
+var brakeNames = []string{"restore-network.sh", "restore-network.ps1"}
+
+// keepBrake copies the emergency brake from dir (the folder this program is
+// in; the app's Resources for an install the app started) into the service's
+// folder. It used to exist only in the folder the archive was
+// unpacked into, which people delete once the program is installed: on the
+// day the network needed putting back there was nothing to run. Best effort
+// (a build from source has no script beside it).
+func keepBrake(p paths.Set, dir string) {
+	for _, name := range brakeNames {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || len(b) == 0 || len(b) > 1<<20 {
+			continue
+		}
+		_ = fsx.WriteFile(filepath.Join(p.Support, name), b, 0o755)
+	}
+}
+
+// brakePath is the installed brake for this system, "" when there is none.
+func brakePath(p paths.Set) string {
+	name := brakeNames[0]
+	if runtime.GOOS == "windows" {
+		name = brakeNames[1]
+	}
+	f := filepath.Join(p.Support, name)
+	if _, err := os.Stat(f); err != nil {
+		return ""
+	}
+	return f
+}
+
 func uninstall(args []string) {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	purge := fs.Bool("purge", false, i18n.T("öğrenilen listeleri de sil", "delete the learned lists too"))
 	parseFlags(fs, args)
 	if err := service.Uninstall(paths.Default(), *purge); err != nil {
 		die("%v", err)
+	}
+	if !*purge {
+		if b := brakePath(paths.Default()); b != "" {
+			// Kept on purpose: it is what puts the network back when
+			// something else on this computer still holds it.
+			fmt.Printf(i18n.T("acil fren yerinde bırakıldı: %s\n", "the emergency brake was left in place: %s\n"), b)
+		}
 	}
 	selfcheck.Sweep(paths.Default().Support, 0)
 	fmt.Println(i18n.T("kaldırıldı.", "removed."))
@@ -502,7 +659,11 @@ func sourceLabel(s string) string {
 func status() {
 	var s daemon.Status
 	call(ipc.Request{Cmd: "status"}, &s, 10*time.Second)
-	fmt.Printf(i18n.T("autodpi %s · pid %d · çalışma süresi %s\n", "autodpi %s · pid %d · up %s\n"), s.Version, s.PID, s.Uptime)
+	ver := s.Version
+	if s.Build != "" {
+		ver += " (" + s.Build + ")"
+	}
+	fmt.Printf(i18n.T("autodpi %s · pid %d · çalışma süresi %s\n", "autodpi %s · pid %d · up %s\n"), ver, s.PID, s.Uptime)
 	st := stateLabel(s.State)
 	if st == "" {
 		st = s.State
@@ -670,9 +831,36 @@ func logCmd(args []string) {
 	}
 }
 
-func runDoctor() {
+// stopConflicts stops GoodbyeDPI and zapret (the apps' button, through
+// the permission prompt).
+func stopConflicts() {
+	done, err := service.StopConflicts()
+	for _, d := range done {
+		fmt.Println(i18n.T("durduruldu: ", "stopped: ") + d)
+	}
+	if err != nil {
+		die("%v", err)
+	}
+	if len(done) == 0 {
+		fmt.Println(i18n.T("GoodbyeDPI ya da zapret çalışmıyor.", "Neither GoodbyeDPI nor zapret is running."))
+	}
+}
+
+func runDoctor(args []string) {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, i18n.T("sonuçları JSON olarak yaz (uygulamalar için)", "print the results as JSON (for the apps)"))
+	parseFlags(fs, args)
+	if fs.NArg() != 0 {
+		fmt.Fprintf(os.Stderr, i18n.T("hata: autodpi %s argüman almaz (verilen: %s)\n", "error: autodpi %s takes no arguments (got: %s)\n"), "doctor", strings.Join(fs.Args(), " "))
+		os.Exit(2)
+	}
+	checks := doctor.Run(paths.Default())
+	if *asJSON {
+		_ = json.NewEncoder(os.Stdout).Encode(checks)
+		return
+	}
 	bad := 0
-	for _, c := range doctor.Run(paths.Default()) {
+	for _, c := range checks {
 		mark := "✓"
 		if !c.OK {
 			mark = "✗"
@@ -706,6 +894,36 @@ func runLab(args []string) {
 	if err := lab.Run(ctx, lab.Options{Hosts: hosts, Bins: bins, Self: self(), Out: os.Stdout, Force: *force}); err != nil {
 		die("%v", err)
 	}
+}
+
+// runReport writes the support report (see package report) and says where it
+// is and what is in it.
+func runReport(args []string) {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	out := fs.String("o", "", i18n.T("yazılacak dosya (boşsa masaüstünde "+report.Name()+")", "the file to write (default: "+report.Name()+" on the desktop)"))
+	parseFlags(fs, args)
+	if fs.NArg() != 0 {
+		die(i18n.T("kullanım: ", "usage: ") + "autodpi report [-o " + i18n.T("DOSYA", "FILE") + "]")
+	}
+	file := *out
+	if file == "" {
+		file = filepath.Join(report.Dir(), report.Name())
+	}
+	p := paths.Default()
+	logs := []string{service.LogPath(p), service.LogPath(p) + ".1"}
+	if runtime.GOOS == "darwin" {
+		logs = append(logs, "/var/log/autodpi.crash.log")
+	}
+	if runtime.GOOS == "windows" {
+		// The five-minute trial's log, beside the program in the unpacked folder.
+		logs = append(logs, filepath.Join(filepath.Dir(self()), "deneme.log"))
+	}
+	fmt.Println(i18n.T("rapor hazırlanıyor (bir dakika sürebilir)…", "collecting the report (this can take a minute)…"))
+	got, err := report.Write(context.Background(), file, self(), logs)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Printf(i18n.T("rapor yazıldı: %s\n\n%s\n", "report written: %s\n\n%s\n"), got, report.Warning())
 }
 
 // selfTest checks, without touching the network or the installed service,

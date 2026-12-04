@@ -7,7 +7,9 @@
 #             wintun.dll is embedded in the binary, libcronet.dll is not used).
 #             SINGBOX_SOURCE=release falls back to the official release zip
 #             from GitHub (pinned version, checksum-verified).
-#   ciadpi:   byedpi's official x86_64-w64 release, pinned version, checksum-verified
+#             It has none of AutoDPI's changes (tools/singbox/patches).
+#   ciadpi:   built from the pinned byedpi source with AutoDPI's changes, see
+#             scripts/build-byedpi.sh (needs mingw-w64: brew install mingw-w64)
 # libcronet.dll from the release archive is not needed: sing-box.exe has no
 # static DLL imports and loads it only for the naive outbound, which we never use.
 set -euo pipefail
@@ -16,10 +18,6 @@ cd "$(dirname "$0")/.."
 SB_VERSION=1.14.4 # also the sing-box requirement in tools/singbox/go.mod
 SB_SHA256=99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df # windows-amd64 zip
 SB_URL="https://github.com/SagerNet/sing-box/releases/download/v$SB_VERSION/sing-box-$SB_VERSION-windows-amd64.zip"
-
-BD_VERSION=17.3
-BD_SHA256=70d2c94147193cb915f9c6eb5144b8d404dacbcfa90bda2383b6b211afafa456 # x86_64-w64 zip
-BD_URL="https://github.com/hufrea/byedpi/releases/download/v0.$BD_VERSION/byedpi-$BD_VERSION-x86_64-w64.zip"
 
 sha256() {
     if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
@@ -57,7 +55,8 @@ release)
 *) echo "SINGBOX_SOURCE must be slim or release" >&2; exit 2 ;;
 esac
 
-fetch "$BD_URL" "$BD_SHA256" "$tmp/bd.zip"
-extract "$tmp/bd.zip" ciadpi.exe bin/ciadpi.exe
+# byedpi's own release is not used: it lacks AutoDPI's changes.
+scripts/build-byedpi.sh windows "$tmp/ciadpi.exe"
+install -m 755 "$tmp/ciadpi.exe" bin/ciadpi.exe
 
 (cd bin && for f in sing-box.exe ciadpi.exe; do echo "$(sha256 "$f")  $f"; done | tee SHA256SUMS.windows)

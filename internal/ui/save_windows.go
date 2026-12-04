@@ -42,7 +42,10 @@ type shellExecuteInfo struct {
 const (
 	seeMaskNoCloseProcess = 0x00000040
 	seeMaskNoAsync        = 0x00000100
-	swHide                = 0
+	// No "this file came from the internet" question for the program being
+	// started: it is our own, from the folder the user already chose to run.
+	seeMaskNoZoneChecks = 0x00800000
+	swHide              = 0
 )
 
 // RunElevated starts exe with args through a UAC prompt and, when wait is
@@ -50,7 +53,10 @@ const (
 // windows.ERROR_CANCELLED.
 func RunElevated(exe, args string, wait bool) (uint32, error) {
 	info := shellExecuteInfo{
-		fMask:        seeMaskNoAsync,
+		fMask: seeMaskNoAsync | seeMaskNoZoneChecks,
+		// The window that asks: without an owner the permission prompt may
+		// open behind everything and only blink on the taskbar.
+		hwnd:         windows.Handle(windows.GetForegroundWindow()),
 		lpVerb:       windows.StringToUTF16Ptr("runas"),
 		lpFile:       windows.StringToUTF16Ptr(exe),
 		lpParameters: windows.StringToUTF16Ptr(args),

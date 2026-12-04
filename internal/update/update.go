@@ -482,6 +482,20 @@ func unzip(src, dst, root string) error {
 	}
 	defer zr.Close()
 	found := false
+	// The archive's times are kept (folders after what is in them): Finder
+	// compares them when a newer AutoDPI is dragged over the installed one,
+	// and an app carrying the time of the update looked "newer" than the
+	// same version from the disk image.
+	type dirTime struct {
+		path string
+		t    time.Time
+	}
+	var dirs []dirTime
+	defer func() {
+		for i := len(dirs) - 1; i >= 0; i-- {
+			_ = os.Chtimes(dirs[i].path, dirs[i].t, dirs[i].t)
+		}
+	}()
 	for _, f := range zr.File {
 		rel, ok := strings.CutPrefix(f.Name, root+"/")
 		if !ok || rel == "" {
@@ -497,6 +511,9 @@ func unzip(src, dst, root string) error {
 		case mode.IsDir():
 			if err := os.MkdirAll(out, 0o755); err != nil {
 				return err
+			}
+			if knownTime(f) {
+				dirs = append(dirs, dirTime{out, f.Modified})
 			}
 			continue
 		case !mode.IsRegular():
@@ -534,5 +551,17 @@ func extract(f *zip.File, out string, perm os.FileMode) error {
 		w.Close()
 		return err
 	}
-	return w.Close()
+	if err := w.Close(); err != nil {
+		return err
+	}
+	if knownTime(f) {
+		_ = os.Chtimes(out, f.Modified, f.Modified)
+	}
+	return nil
+}
+
+// knownTime: an entry without a time reads as the zip format's earliest
+// date (1979-11-30), not as zero; such a date is not kept.
+func knownTime(f *zip.File) bool {
+	return f.Modified.Year() > 1980
 }

@@ -90,9 +90,13 @@ struct KindStyle {
                 UpdateBanner(store: store, info: u, notice: n)
             }
 
+            if let p = store.localProxy { ProxyCard(store: store, proxy: p) }
+
             if let err = store.connectionError, err.isUnreachable {
                 UnreachableCard(store: store, error: err)
             } else {
+                if store.serviceIsOlder { ServiceUpdateCard(store: store) }
+                if let end = store.trialEnd { TrialCard(store: store, end: end) }
                 NetworkCard(status: store.status)
                 StatsRow(status: store.status)
                 Picker("", selection: tabState.projectedValue) {
@@ -216,7 +220,7 @@ struct HeaderView: View {
                     .font(.system(size: 15, weight: .semibold))
                 HStack(spacing: 5) {
                     Circle().fill(store.state.color).frame(width: 7, height: 7)
-                    Text(store.state.title)
+                    Text(store.stateTitle)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(store.state.color)
                 }
@@ -378,17 +382,183 @@ struct StatsRow: View {
     }
 }
 
-struct UnreachableCard: View {
+/// The system proxy points at this Mac: in red when nothing answers there
+/// (no site opens), else as a note (another tool carries the browsers'
+/// traffic). Windows shows GoodbyeDPI and zapret in its place.
+struct ProxyCard: View {
     @ObservedObject var store: AppStore
-    var error: DaemonError
+    var proxy: LocalProxy
 
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Label(error.message, systemImage: "exclamationmark.triangle.fill")
+                // Short, and its height settled: a title that just about fit
+                // on one line made the panel's size and its layout chase each
+                // other until the app crashed.
+                Label(proxy.alive ? loc("Sistem proxy'si açık", "The system proxy is on") : loc("Eski proxy ayarı kalmış", "A proxy setting was left behind"),
+                      systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
-                Text(error.detail)
+                    .foregroundStyle(proxy.alive ? Color.orange : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(proxy.alive
+                     ? loc("Tarayıcılar \(proxy.host):\(proxy.port) adresindeki bir programdan geçiyor (SpoofDPI gibi). AutoDPI ile birlikte gerekmez; ikisi aynı işi yapar.",
+                           "Browsers go through a program at \(proxy.host):\(proxy.port) (SpoofDPI, for one). With AutoDPI it is not needed: both do the same job.")
+                     : loc("Ayarlar, \(proxy.host):\(proxy.port) adresinde artık çalışmayan bir programı gösteriyor. Bu yüzden siteler AutoDPI olsa da olmasa da açılmaz.",
+                           "The settings point at \(proxy.host):\(proxy.port), where no program runs any more. Because of that no site opens, with AutoDPI or without it."))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    store.clearLocalProxy()
+                } label: {
+                    // Text only: with an SF Symbol in this label the panel's
+                    // layout never settled and the app crashed on opening
+                    // (seen on macOS 27 with "xmark.circle.fill").
+                    Text(loc("Proxy ayarını kapat", "Turn the Proxy Setting Off"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(proxy.alive ? Color.orange : Color.red))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busy)
+                .help(loc("Proxy'yi 127.0.0.1'e yönlendiren ayarı her ağda kapatır (yönetici parolası sorulur)", "Turns off the setting that sends traffic to 127.0.0.1, on every network (asks for the administrator password)"))
+            }
+        }
+    }
+}
+
+/// The five-minute trial: the time left, ticking.
+struct TrialCard: View {
+    @ObservedObject var store: AppStore
+    var end: Date
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(loc("5 dakikalık deneme", "Five-minute trial"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Spacer()
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let left = max(0, Int(end.timeIntervalSince(ctx.date).rounded()))
+                        Text(verbatim: loc("\(left / 60) dk \(String(format: "%02d", left % 60)) sn kaldı", "\(left / 60):\(String(format: "%02d", left % 60)) left"))
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                Text(loc("Süre dolunca AutoDPI kendiliğinden kapanır ve ağ ayarlarınız eski hâline döner. Sürekli kullanmak için Şimdi kur'a basın.",
+                         "When the time is up AutoDPI stops by itself and your network settings go back to what they were. To keep it, press Install Now."))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button {
+                        store.stopTrial(thenInstall: true)
+                    } label: {
+                        Text(loc("Şimdi kur", "Install Now"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(.white)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .help(loc("Denemeyi bitirir ve kurar (yönetici parolası sorulur)", "Ends the trial and installs (asks for your administrator password)"))
+                    Button {
+                        store.stopTrial()
+                    } label: {
+                        Text(loc("Denemeyi durdur", "Stop the Trial"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(loc("Denemeyi şimdi bitirir; ağ ayarlarınız eski hâline döner", "Ends the trial now; your network settings go back to what they were"))
+                }
+                .disabled(store.busy)
+                .opacity(store.busy ? 0.5 : 1)
+            }
+        }
+    }
+}
+
+/// The service that is installed is older than this app (a newer AutoDPI was
+/// put into Applications by hand, over the old one or beside it): the app
+/// carries the newer service program and offers to put it in.
+struct ServiceUpdateCard: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(loc("Servis eski sürümde", "The service is an older version"), systemImage: "arrow.up.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(loc("Çalışan servis \(store.status?.version ?? "?"), bu uygulama \(AppVersion.mine). Güncelle'ye basın; yönetici parolanız sorulur, servis birkaç saniyeliğine yeniden başlar.",
+                         "The running service is \(store.status?.version ?? "?"), this app is \(AppVersion.mine). Press Update; your administrator password is asked and the service restarts for a few seconds."))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    store.installService()
+                } label: {
+                    Label(store.busy ? loc("Güncelleniyor…", "Updating…") : loc("Servisi güncelle", "Update the Service"), systemImage: "arrow.up.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.accentColor))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busy)
+            }
+        }
+    }
+}
+
+struct UnreachableCard: View {
+    @ObservedObject var store: AppStore
+    var error: DaemonError
+
+    /// Installed and stopped: said in words, not with the path of a socket.
+    private var stopped: Bool {
+        if case .notRunning = error { return store.serviceInstalled }
+        return false
+    }
+
+    /// The service is not there at all (as against installed and stopped).
+    private var notInstalled: Bool {
+        if case .notRunning = error { return !store.serviceInstalled }
+        return false
+    }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                // Not installed is no error to explain with a socket path: it
+                // is where everyone starts.
+                Label(notInstalled ? (store.trialOver ? loc("Deneme bitti", "The trial is over") : loc("AutoDPI henüz kurulmadı", "AutoDPI is not installed yet"))
+                      : store.braked ? loc("Acil fren uygulandı", "The emergency brake was applied") : error.message,
+                      systemImage: notInstalled ? "arrow.down.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(notInstalled ? Color.accentColor : Color.orange)
+                Text(notInstalled
+                     ? (store.trialStarting != nil
+                        ? loc("Deneme başlatılıyor…", "Starting the trial…")
+                        : store.trialOver
+                        ? loc("AutoDPI kapandı ve ağ ayarlarınız eski hâline döndü. Sürekli kullanmak için Kur'a basın; yönetici parolanız bir kez sorulur.", "AutoDPI has stopped and your network settings are back to what they were. To keep it, press Install; your administrator password is asked once.")
+                        : store.canInstall
+                        ? loc("Kur'a basın; yönetici parolanız bir kez sorulur. Servis her açılışta kendiliğinden başlar. Parola penceresinde Apple'ın betiği doğrulayamadığı yazabilir: AutoDPI Apple imzalı olmadığı için bu beklenir.", "Press Install; your administrator password is asked once. The service then starts by itself at every boot. The password window may say Apple could not verify the script: that is expected, as AutoDPI is not signed by Apple.")
+                        : loc("Bu kopyada kurulum programı yok. AutoDPI'ı yeniden indirip oradaki uygulamayı açın.", "This copy does not carry the installer. Download AutoDPI again and open the app from there."))
+                     : store.braked
+                     ? loc("AutoDPI durduruldu ve ağ ayarlarınız (DNS) eski hâline getirildi. Yeniden açmak için Servisi başlat'a basın.", "AutoDPI was stopped and your network settings (DNS) were put back. Press Start the service to switch it back on.")
+                     : (stopped
+                        ? loc("Servis kurulu ama şu an kapalı. Başlatınca engelli siteler yeniden açılır.", "The service is installed but stopped. Blocked sites open again once it is started.")
+                        : error.detail))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -406,19 +576,38 @@ struct UnreachableCard: View {
                     .buttonStyle(.plain)
                     .disabled(store.busy)
                     .help(loc("Sistem servisini başlatır (yönetici parolası sorulur)", "Starts the system service (asks for the administrator password)"))
-                } else if case .notRunning = error {
-                    Text(loc("Kurmak için Terminal'de:", "To install, in Terminal:"))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    Text("sudo autodpi install")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.08)))
+                } else if notInstalled, store.canInstall {
+                    Button {
+                        store.installService()
+                    } label: {
+                        Label(store.busyWith == "install" ? loc("Kuruluyor…", "Installing…") : loc("Kur", "Install"), systemImage: "arrow.down.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(.white)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.accentColor))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.busy)
+                    .help(loc("Servisi kurar (yönetici parolası sorulur)", "Installs the service (asks for the administrator password)"))
+                    Button {
+                        store.startTrial()
+                    } label: {
+                        Label(store.busyWith == "trial" ? loc("Başlatılıyor…", "Starting…") : loc("5 dakika dene", "Try for 5 Minutes"), systemImage: "timer")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .frame(maxWidth: .infinity)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.busy)
+                    .help(loc("Kurmadan beş dakika çalıştırır; süre dolunca kendiliğinden kapanır ve her şeyi eski hâline getirir (yönetici parolası sorulur)", "Runs for five minutes without installing; then stops by itself and puts everything back (asks for the administrator password)"))
                 }
-                Text(loc("Durum her 5 saniyede yeniden denenir.", "The state is checked again every 5 seconds."))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                if !notInstalled {
+                    Text(loc("Durum 5 saniyede bir yeniden denetlenir.", "The state is checked again every 5 seconds."))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
     }
@@ -448,6 +637,16 @@ struct LogList: View {
 struct LogRow: View {
     var entry: JournalEntry
 
+    /// A state event names the state ("active"): in words, as the tray
+    /// window on Windows shows it (common.js subjectOf).
+    private var subject: String {
+        if entry.kind == "state", entry.subject != "" {
+            let st = AppState(daemonState: entry.subject)
+            if st.rawValue == entry.subject { return st.title }
+        }
+        return entry.subject.isEmpty ? KindStyle.of(entry.kind).label : entry.subject
+    }
+
     var body: some View {
         let k = KindStyle.of(entry.kind)
         HStack(alignment: .top, spacing: 9) {
@@ -456,7 +655,7 @@ struct LogRow: View {
                 .foregroundStyle(k.color)
                 .frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text(entry.subject.isEmpty ? k.label : entry.subject)
+                Text(subject)
                     .font(.system(size: 12, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -473,7 +672,7 @@ struct LogRow: View {
         .padding(.vertical, 6)
         .padding(.horizontal, 2)
         .contentShape(Rectangle())
-        .help("\(k.label) · \(entry.subject)\n\(entry.detail)")
+        .help("\(k.label) · \(subject)\n\(entry.detail)")
     }
 }
 
@@ -601,12 +800,30 @@ struct FooterView: View {
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.accentColor))
             }
             .buttonStyle(.plain)
-            .help(loc("autodpi ui — ayrıntılı ayarlar tarayıcıda açılır", "autodpi ui — detailed settings open in the browser"))
+            // The settings page is the service's: before an install there
+            // is nothing for it to show, and the button stood there as large
+            // as Install.
+            .disabled(!store.serviceInstalled && store.status == nil)
+            .opacity(store.serviceInstalled || store.status != nil ? 1 : 0.35)
+            .help(store.serviceInstalled || store.status != nil
+                  ? loc("Ayrıntılı ayarlar tarayıcıda açılır", "Detailed settings open in the browser")
+                  : loc("Önce AutoDPI'ı kurun", "Install AutoDPI first"))
 
             Menu {
-                Button(loc("Servisi kapat ve çık", "Shut Down the Service and Quit")) { store.shutdownServiceAndQuit() }
-                    .disabled(store.status == nil || store.busy)
-                Button(loc("Yalnızca menü çubuğunu kapat", "Quit the Menu Bar App Only")) { NSApp.terminate(nil) }
+                // With no service answering (not installed, after a trial,
+                // after Remove, stopped) there is nothing to shut down, but
+                // the app must still be able to go: it is then a plain Quit.
+                Button(store.status == nil ? loc("AutoDPI'dan çık", "Quit AutoDPI") : loc("Servisi kapat ve çık", "Shut Down the Service and Quit")) { store.shutdownServiceAndQuit() }
+                    .disabled(store.busy)
+                Button(loc("Simgeyi gizle, arka planda çalışsın…", "Hide the Icon, Keep Running…")) { store.confirmHide() }
+                    .disabled(!store.serviceInstalled)
+                Divider()
+                Button(loc("Destek raporu oluştur", "Create a Support Report")) { store.writeReport() }
+                    .disabled(!store.serviceInstalled || store.busy)
+                Button(loc("Acil fren: ağı eski hâline getir…", "Emergency Brake: Put the Network Back…")) { store.confirmBrake() }
+                    .disabled(!store.canBrake || store.busy)
+                Button(loc("AutoDPI'ı kaldır…", "Remove AutoDPI…")) { store.confirmUninstall() }
+                    .disabled(!store.serviceInstalled || store.busy)
             } label: {
                 Image(systemName: "power")
                     .font(.system(size: 12, weight: .semibold))
@@ -615,7 +832,7 @@ struct FooterView: View {
             .menuIndicator(.hidden)
             .frame(width: 34, height: 30)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.08)))
-            .help(loc("Servisi kapat ya da yalnızca menü çubuğu uygulamasından çık", "Shut the service down, or quit only the menu bar app"))
+            .help(loc("Servisi kapat, simgeyi gizle, destek raporu, acil fren ya da AutoDPI'ı kaldır", "Shut the service down, hide the icon, support report, emergency brake or remove AutoDPI"))
         }
         if let s = store.status {
             VStack(spacing: 4) {

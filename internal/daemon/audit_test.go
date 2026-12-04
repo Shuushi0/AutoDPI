@@ -68,17 +68,21 @@ func TestStatusDetailShowsTheFirstProblemOnly(t *testing.T) {
 	warn := audit.Finding{Code: "dns-listener", Severity: audit.Warn, Title: "a warning"}
 	cases := []struct {
 		detail string
+		health string
 		fs     []audit.Finding
 		want   string
 	}{
-		{"", nil, ""},
-		{"", []audit.Finding{warn}, ""},
-		{"", []audit.Finding{warn, nrptProblem}, nrptProblem.Title},
-		{"waiting", []audit.Finding{nrptProblem}, "waiting · " + nrptProblem.Title},
-		{"waiting", []audit.Finding{warn}, "waiting"},
+		{"", "", nil, ""},
+		{"", "", []audit.Finding{warn}, ""},
+		{"", "", []audit.Finding{warn, nrptProblem}, nrptProblem.Title},
+		{"waiting", "", []audit.Finding{nrptProblem}, "waiting · " + nrptProblem.Title},
+		{"waiting", "", []audit.Finding{warn}, "waiting"},
+		{"", "line down", nil, "line down"},
+		{"", "line down", []audit.Finding{nrptProblem}, "line down · " + nrptProblem.Title},
+		{"waiting", "line down", []audit.Finding{nrptProblem}, "waiting · line down · " + nrptProblem.Title},
 	}
 	for _, c := range cases {
-		if got := statusDetail(c.detail, c.fs); got != c.want {
+		if got := statusDetail(c.detail, []string{c.health, ""}, c.fs); got != c.want {
 			t.Errorf("statusDetail(%q): %q, want %q", c.detail, got, c.want)
 		}
 	}

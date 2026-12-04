@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,16 +96,34 @@ func (d *Daemon) applyAudit(fs []audit.Finding, compared bool) {
 	}
 }
 
-// statusDetail adds the audit's first problem to the state's detail. Every app
-// shows that line, and with such a problem "active" alone would mislead: sites
-// fail while the service reports nothing wrong.
-func statusDetail(detail string, fs []audit.Finding) string {
-	h := audit.Headline(fs)
-	switch {
-	case h == "":
-		return detail
-	case detail == "":
-		return h
+// statusDetail adds to the state's detail what else the user must know (what
+// the health checks say, see healthLine; a settings file that was not used,
+// see configLine) and the audit's first problem. Every app shows that line,
+// and with any of them "active" alone would mislead: sites fail, or settings
+// are not applied, while the service reports nothing wrong.
+func statusDetail(detail string, notes []string, fs []audit.Finding) string {
+	out := detail
+	for _, more := range append(slices.Clone(notes), audit.Headline(fs)) {
+		switch {
+		case more == "":
+		case out == "":
+			out = more
+		default:
+			out += " · " + more
+		}
 	}
-	return detail + " · " + h
+	return out
+}
+
+// configLine is what status adds when the settings file could not be used:
+// the service then runs on the defaults, which a user who edited the file by
+// hand (one comma too many) otherwise never learns. The reason itself is in
+// the log and in the checks (doctor); a save from the settings page writes
+// the file anew.
+func (d *Daemon) configLine(T func(tr, en string) string) string {
+	if d.opt.ConfigErr == "" {
+		return ""
+	}
+	return T("ayar dosyası okunamadı: varsayılan ayarlar kullanılıyor (ayar sayfasında yeniden kaydedin)",
+		"the settings file could not be read: the default settings are in use (save again on the settings page)")
 }

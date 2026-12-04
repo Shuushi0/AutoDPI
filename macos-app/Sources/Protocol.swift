@@ -69,10 +69,13 @@ struct DaemonStatus: Decodable, Equatable {
     var observer: ObserverStats
     var embedded: Bool
     var update: UpdateInfo?
+    /// Seconds left of a five-minute trial (daemon --for); 0 for the service.
+    var trialLeft: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case version, pid, state, detail, uptime, network, entries, open, engines, observer, embedded, update
         case singboxPID = "singbox_pid"
+        case trialLeft = "trial_left"
     }
 
     init(from d: Decoder) throws {
@@ -91,6 +94,7 @@ struct DaemonStatus: Decodable, Equatable {
             ?? ObserverStats(conns: 0, direct: 0, fallback: 0, passthrough: 0)
         embedded = (try? c.decode(Bool.self, forKey: .embedded)) ?? false
         update = try? c.decode(UpdateInfo.self, forKey: .update)
+        trialLeft = (try? c.decode(Int.self, forKey: .trialLeft)) ?? 0
     }
 
     init(version: String, pid: Int, state: String, detail: String, uptime: String, singboxPID: Int,
@@ -360,5 +364,60 @@ struct DaemonClient {
         }
         if out.isEmpty { throw DaemonError.io(loc("boş yanıt", "empty reply")) }
         return out
+    }
+}
+
+/// The system proxy, when it points at this Mac: a tool such as SpoofDPI
+/// sets it, and when the tool is gone (or quit without putting it back) no
+/// site opens, with AutoDPI or without it. alive: something answers there.
+struct LocalProxy: Equatable {
+    var host: String
+    var port: Int
+    var alive: Bool
+
+    nonisolated static func current() -> LocalProxy? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/scutil")
+        p.arguments = ["--proxy"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return parse(String(decoding: data, as: UTF8.self), alive: answers)
+    }
+
+    /// Picks the first enabled HTTP, HTTPS or SOCKS proxy on this Mac out of
+    /// `scutil --proxy`.
+    nonisolated static func parse(_ text: String, alive: (Int) -> Bool) -> LocalProxy? {
+        var kv: [String: String] = [:]
+        for line in text.split(separator: "\n") {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2 { kv[parts[0]] = parts[1] }
+        }
+        for kind in ["HTTPS", "HTTP", "SOCKS"] {
+            guard kv[kind + "Enable"] == "1", let host = kv[kind + "Proxy"], let port = Int(kv[kind + "Port"] ?? "") else { continue }
+            if ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()) {
+                return LocalProxy(host: host, port: port, alive: alive(port))
+            }
+        }
+        return nil
+    }
+
+    /// Whether something accepts a connection on 127.0.0.1:port (one second at most).
+    nonisolated static func answers(_ port: Int) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(UInt16(clamping: port).bigEndian)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        return withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 }
+        }
     }
 }

@@ -75,6 +75,9 @@ func (d *Daemon) maint(r ipc.Request) (any, error) {
 	case "reconcile":
 		d.kickReconcile()
 		return map[string]any{"kicked": true}, nil
+
+	case "show-state":
+		return d.showState(r)
 	}
 	return nil, fmt.Errorf(r.T("bilinmeyen bakım eylemi %q (olanlar: %v)", "unknown maint action %q (have %v)"), r.Action, ipc.MaintActions)
 }

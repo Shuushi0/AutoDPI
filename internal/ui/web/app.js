@@ -134,6 +134,38 @@ function setCTA(which) {
   $("herotiles").hidden = which === "resume";
 }
 
+// The five-minute trial, from the page as from the apps: stop it, or
+// install now. Installing goes through the window's own setup (the Windows
+// tray serves this page and has it); elsewhere the line says where.
+let trayActs = null;
+api("GET", "/api/tray").then((r) => { trayActs = r.actions || []; }).catch(() => { trayActs = []; });
+function renderTrialStrip(left) {
+  const strip = $("trialstrip");
+  strip.hidden = !left;
+  if (!left) return;
+  const canInstall = !!trayActs && trayActs.includes("trial-install");
+  const clock = Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+  $("trialstriptext").textContent = T("5 dakikalık deneme: " + clock + " kaldı. Süre dolunca AutoDPI kapanır ve ağ ayarlarınız eski hâline döner.",
+    "Five-minute trial: " + clock + " left. When the time is up AutoDPI stops and your network settings go back to what they were.") +
+    (canInstall ? "" : T(" Kurmak için menü çubuğundaki AutoDPI'da Şimdi kur'a basın.", " To install, press Install Now in AutoDPI in the menu bar."));
+  $("trialstripinstall").hidden = !canInstall;
+}
+$("trialstripstop").onclick = async () => {
+  if (!confirm(T("Deneme durdurulsun mu? Ağ ayarlarınız eski hâline döner.", "Stop the trial? Your network settings go back to what they were."))) return;
+  try { await api("POST", "/api/maint/shutdown"); msg(T("Deneme durduruldu.", "The trial was stopped.")); }
+  catch (e) { msg(e.message, true); }
+  refresh();
+};
+$("trialstripinstall").onclick = async (ev) => {
+  const b = ev.currentTarget;
+  b.disabled = true;
+  msg(T("Deneme durduruluyor, ardından kuruluyor… (yönetici izni penceresini onaylayın)", "Stopping the trial, then installing… (approve the permission prompt)"), false, true);
+  try { await api("POST", "/api/tray/trial-install"); msg(T("Kuruldu.", "Installed.")); }
+  catch (e) { msg(e.message, true); }
+  b.disabled = false;
+  refresh();
+};
+
 async function loadStatus() {
   try {
     const s = await api("GET", "/api/status");
@@ -156,6 +188,7 @@ async function loadStatus() {
     $("f-version").textContent = s.version || "";
     $("m-svc").textContent = [s.version, s.pid ? "pid " + s.pid : "", s.uptime].filter(Boolean).join(" · ");
     renderUpdate(s.update);
+    renderTrialStrip(s.trial_left || 0);
     put("s-netlabel", n.Label || n.Key);
     put("s-iface", n.Iface); put("s-gw", n.Gateway); put("s-key", n.Key);
     const on = $("s-online");
@@ -210,6 +243,7 @@ async function loadList() {
   }
   renderList();
   renderListPreview();
+  loadUnopened();
 }
 
 function flatRows() {
@@ -381,6 +415,97 @@ $("addform").onsubmit = async (ev) => {
   refresh();
 };
 
+/* ---------- site check ---------- */
+
+// What a verdict means to someone whose site does not open.
+const VERDICT = {
+  clean: { cls: "ok", label: T("Engel yok", "Not blocked"), what: T("Bu ağda doğrudan açılıyor; AutoDPI'ın yapacağı bir şey yok. Açılmıyorsa sorun sitede ya da tarayıcıda.", "It opens directly on this network; there is nothing for AutoDPI to do. If it does not open for you, the problem is with the site or the browser.") },
+  blocked: { cls: "ok", label: T("Engelli, açılıyor", "Blocked, and opened"), what: T("Bu ağda engelli; AutoDPI açabiliyor.", "It is blocked on this network; AutoDPI can open it.") },
+  unfixed: { cls: "bad", label: T("Engelli, açılamıyor", "Blocked, not opened"), what: T("Bu ağda engelli ve hiçbir motor açamadı. Ayarlar'da \"Sessiz engelde tüm motorlar\" seçeneğini açmayı ya da başka bir ağı deneyin.", "It is blocked on this network and no engine could open it. Try turning on \"All engines on silent blocks\" in Settings, or another network.") },
+  unreachable: { cls: "warn", label: T("Ulaşılamıyor", "Unreachable"), what: T("Sunucu yanıt vermiyor. Bu bir engele benzemiyor: site kapalı olabilir ya da bağlantınızda sorun olabilir.", "The server does not answer. This does not look like a block: the site may be down, or your connection may have a problem.") },
+  unknown: { cls: "warn", label: T("Belirsiz", "Unclear"), what: T("Karar verilemedi (bağlantı kararsız olabilir). Biraz sonra yeniden deneyin.", "No verdict (the connection may be unsteady). Try again in a moment.") },
+  suspect: { cls: "warn", label: T("Şüpheli", "Suspect"), what: T("Engel olabilir, ama emin olunamadı. Yeniden deneyin.", "It may be blocked, but that could not be made sure of. Try again.") },
+};
+
+async function checkSite(host) {
+  host = (host || "").trim();
+  if (!host) return;
+  $("checkhost").value = host;
+  const btn = $("checkbtn"), out = $("checkout");
+  btn.disabled = true;
+  out.hidden = false;
+  $("checkverdict").className = "";
+  $("checkverdict").textContent = host;
+  $("checkwhat").textContent = T("denetleniyor…", "checking…");
+  $("checkrows").replaceChildren();
+  $("checkadd").hidden = true;
+  $("checklab").hidden = true;
+  $("checklabout").hidden = true;
+  try {
+    const r = await api("POST", "/api/test", { host });
+    const v = VERDICT[r.verdict] || { cls: "warn", label: r.verdict, what: "" };
+    $("checkverdict").className = v.cls;
+    $("checkverdict").textContent = r.host + ": " + v.label;
+    $("checkwhat").textContent = v.what + (r.engine ? " " + T("Açan motor: ", "Opened by: ") + r.engine + "." : "");
+    const rows = [];
+    (r.direct || []).forEach((d, i) => rows.push(T("doğrudan #", "direct #") + (i + 1) + ": " + d));
+    if (r.control) rows.push(T("kontrol (nötr ad): ", "control (neutral name): ") + r.control);
+    for (const name of r.order || Object.keys(r.engines || {})) rows.push(name + ": " + r.engines[name]);
+    $("checkrows").replaceChildren(...rows.map((t) => el("li", t)));
+    const lab = $("checklab");
+    lab.hidden = !state.canLab;
+    lab.disabled = false;
+    lab.onclick = async () => {
+      lab.disabled = true;
+      const out = $("checklabout");
+      out.hidden = false;
+      out.textContent = T("ölçülüyor… (birkaç dakika sürebilir)", "measuring… (this can take a few minutes)");
+      try { out.textContent = (await api("POST", "/api/lab", { host: r.host })).output || ""; }
+      catch (e) { out.textContent = e.message; }
+      lab.disabled = false;
+    };
+    const listed = flatRows().some((x) => x.cur && (r.host === x.e.domain || r.host.endsWith("." + x.e.domain)));
+    const add = $("checkadd");
+    add.hidden = !(r.verdict === "blocked" && r.engine && !listed);
+    add.onclick = async () => {
+      add.disabled = true;
+      try {
+        const a = await api("POST", "/api/add", { domain: r.host, engine: r.engine });
+        msg((a.added ? T("Eklendi: ", "Added: ") : T("Zaten listede: ", "Already listed: ")) + a.domain);
+        add.hidden = true;
+      } catch (e) { msg(e.message, true); }
+      add.disabled = false;
+      refresh();
+    };
+  } catch (e) {
+    $("checkverdict").className = "bad";
+    $("checkverdict").textContent = host;
+    $("checkwhat").textContent = e.message;
+  }
+  btn.disabled = false;
+}
+$("checkform").onsubmit = (ev) => { ev.preventDefault(); checkSite($("checkhost").value); };
+
+async function loadUnopened() {
+  let rows = [];
+  try { rows = (await api("GET", "/api/unopened")) || []; } catch (e) { rows = []; }
+  $("unopenedcard").hidden = !rows.length;
+  $("u-count").textContent = rows.length ? String(rows.length) : "";
+  $("u-list").replaceChildren(...rows.map((u) => {
+    const li = el("li");
+    const det = el("span", u.detail || "", "udet mono");
+    det.title = u.detail || "";
+    const when = el("span", ago(u.time) + (u.count > 1 ? " · ×" + u.count : ""), "utime");
+    when.title = fmtTime(u.time);
+    const b = el("button", T("Denetle", "Check"), "btn sm");
+    b.type = "button";
+    b.setAttribute("aria-label", T("Denetle: ", "Check: ") + u.host);
+    b.onclick = () => { $("checkform").scrollIntoView({ block: "center" }); checkSite(u.host); };
+    li.append(el("span", u.host, "uhost"), det, when, b);
+    return li;
+  }));
+}
+
 async function toggle() {
   const b = $("toggle");
   b.disabled = true;
@@ -457,7 +582,7 @@ function renderLog() {
   const q = state.gquery.trim().toLowerCase();
   const rows = state.log.filter((j) =>
     (!state.gkind || j.kind === state.gkind) &&
-    (!q || (kindLabel(j.kind) + " " + j.kind + " " + (j.subject || "") + " " + (j.detail || "")).toLowerCase().includes(q)));
+    (!q || (kindLabel(j.kind) + " " + j.kind + " " + (j.subject || "") + " " + subjectOf(j) + " " + (j.detail || "")).toLowerCase().includes(q)));
   $("g-count").textContent = state.logErr ? "" : (rows.length === state.log.length ? state.log.length : rows.length + " / " + state.log.length) + T(" olay", " events");
   count("n-log", state.log.length);
   box.replaceChildren();
@@ -476,8 +601,8 @@ function renderLog() {
     const r = el("div", null, "lrow");
     const tm = el("span", d ? d.toLocaleTimeString(LOC) : "", "time");
     tm.title = fmtTime(j.time);
-    r.append(tm, kindMark(j.kind, "k"), el("span", j.subject || "", "subj"), el("span", j.detail || "", "det"));
-    r.lastChild.previousSibling.title = j.subject || "";
+    r.append(tm, kindMark(j.kind, "k"), el("span", subjectOf(j), "subj"), el("span", j.detail || "", "det"));
+    r.lastChild.previousSibling.title = subjectOf(j);
     frag.append(r);
   }
   box.append(frag);
@@ -505,7 +630,7 @@ function renderLogPreview() {
     const t2 = el("div", null, "t2");
     t2.append(el("b", label, "kc-" + color), document.createTextNode(j.detail || ""));
     t2.title = j.detail || "";
-    txt.append(el("div", j.subject || label, "t1"), t2);
+    txt.append(el("div", subjectOf(j) || label, "t1"), t2);
     const tm = el("span", fmtShort(j.time), "time");
     tm.title = fmtTime(j.time);
     li.append(ic, txt, tm);
@@ -570,6 +695,8 @@ function cfgBody() {
     hedge_ms: parseInt($("hedge_ms").value, 10) || 0,
     language: $("language").value,
     update_check_hours: parseInt($("update_check_hours").value, 10) || 0,
+    direct_domains: $("direct_domains").value.split(/[\s,]+/).map((d) => d.trim().replace(/^\./, "").toLowerCase()).filter(Boolean),
+    doh_servers: $("doh_servers").value.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean),
   };
 }
 
@@ -600,6 +727,14 @@ async function loadConfig() {
     state.known = c.known_engines;
     state.engines = s.engines.slice();
     $("cfgpath").textContent = c.path;
+    $("maint-li-report").hidden = !c.report;
+    $("maint-li-doctor").hidden = !c.doctor;
+    $("maint-li-conflict").hidden = !c.conflict;
+    $("maint-li-proxy").hidden = !c.proxy;
+    state.canLab = !!c.lab;
+    for (const row of document.querySelectorAll(".swrow.menubar")) row.hidden = !c.menubar;
+    $("menubar_color").checked = !!(c.menubar && c.menubar.color);
+    $("menubar_text").checked = !!(c.menubar && c.menubar.text);
     put("s-cfgpath", c.path);
     $("spoof_sni").value = s.spoof_sni;
     $("retest_hours").value = s.retest_hours;
@@ -608,6 +743,8 @@ async function loadConfig() {
     $("block_quic").checked = s.block_quic;
     $("escalate_on_silence").checked = !!s.escalate_on_silence;
     $("local_domains").value = (s.local_domains || []).join(", ");
+    $("direct_domains").value = (s.direct_domains || []).join(", ");
+    $("doh_servers").value = (s.doh_servers || []).join(", ");
     $("language").value = s.language || "";
     setHoursOption(s.update_check_hours);
     state.language = s.language || "";
@@ -621,12 +758,33 @@ async function loadConfig() {
     else if (c.warning) msg(T("config.json uyarısı: ", "config.json warning: ") + c.warning, true);
   } catch (e) { msg(e.message, true); }
 }
+// How the menu bar icon looks is the macOS app's own choice, not
+// config.json: it is switched on the spot, apart from the form and its Save.
+const MENUBAR_SAID = {
+  color: [T("Menü çubuğu simgesi artık renkli.", "The menu bar icon is colored now."), T("Menü çubuğu simgesi artık tek renk.", "The menu bar icon is plain now.")],
+  text: [T("Durum artık menü çubuğunda yazıyor.", "The state is written in the menu bar now."), T("Menü çubuğunda artık yalnızca simge var.", "The menu bar shows the icon only now.")],
+};
+for (const box of [$("menubar_color"), $("menubar_text")]) {
+  box.onchange = async (ev) => {
+    ev.stopPropagation();
+    const name = box.dataset.name;
+    box.disabled = true;
+    try {
+      const r = await api("POST", "/api/menubar", { name, on: box.checked });
+      box.checked = !!r[name];
+      msg(MENUBAR_SAID[name][box.checked ? 0 : 1]);
+    } catch (e) {
+      box.checked = !box.checked;
+      msg(e.message, true);
+    } finally { box.disabled = false; }
+  };
+}
 $("cfgreset").onclick = async () => { await loadConfig(); msg(T("Ayarlar dosyadaki haline döndürüldü.", "Settings reverted to the file.")); };
 
 $("cfgform").onsubmit = async (ev) => {
   ev.preventDefault();
   const body = cfgBody();
-  msg(T("Yönetici izni bekleniyor...", "Waiting for administrator permission..."), false, true);
+  msg(T("Kaydediliyor… (yönetici izni sorulursa onaylayın)", "Saving… (approve the administrator prompt if one comes up)"), false, true);
   try {
     const r = await api("POST", "/api/config", body);
     msg(r.message);
@@ -740,8 +898,8 @@ const MAINT = [
     confirm: T("Bu ağın açık alan adları sıfırlansın mı?", "Reset this network's open names?"),
     done: (r) => T("Açık alan adları sıfırlandı: " + r.removed + " alan adı.", "Open names reset: " + r.removed + " names.") },
   { id: "restart", group: "svc", sym: "i-power", color: "orange", label: T("Yeniden başlat", "Restart"), title: T("Servisi yeniden başlat", "Restart the service"),
-    note: T("Yeni ayarlar uygulanır. Servis kapanır ve yaklaşık 10 sn içinde geri gelir.", "New settings apply. The service stops and comes back in about 10 s."),
-    confirm: T("Servis yeniden başlatılsın mı? Birkaç saniye bypass olmaz.", "Restart the service? There is no bypass for a few seconds."),
+    note: T("Yeni ayarlar uygulanır. Servis kapanır ve birkaç saniye içinde geri gelir.", "New settings apply. The service stops and comes back within a few seconds."),
+    confirm: T("Servis yeniden başlatılsın mı? Birkaç saniye engelli siteler açılmaz.", "Restart the service? There is no bypass for a few seconds."),
     done: () => T("Yeniden başlatılıyor; sayfa birkaç saniye servise ulaşamayabilir.", "Restarting; the page may not reach the service for a few seconds.") },
   { id: "reset-list", group: "reset", danger: true, sym: "i-trash", color: "red", label: T("Sıfırla", "Reset"), title: T("Bu ağın listesini sıfırla", "Reset this network's list"),
     note: T("Otomatik öğrenilenler silinir ve yeniden öğrenilir.", "Automatically learned entries are deleted and learned again."),
@@ -753,6 +911,85 @@ const MAINT = [
     done: (r) => r.removed + T(" kayıt silindi.", " entries deleted.") },
 ];
 
+// The support report: written on this computer (the desktop), sent nowhere.
+// Shown where the page's server can write one (loadConfig says).
+const REPORT = {
+  id: "report", group: "svc", path: "/api/report", sym: "i-text", color: "blue", sticky: true, label: T("Oluştur", "Create"), title: T("Destek raporu oluştur", "Create a support report"),
+  note: T("Durum, denetimler, liste ve günlük tek bir zip dosyasında masaüstünüze yazılır; hiçbir yere gönderilmez. Bir sorunu bildirirken bunu ekleyin. Açtığınız sitelerin adlarını içerir.", "The state, the checks, the list and the log are written to one zip file on your desktop; nothing is sent anywhere. Attach it when you report a problem. It holds the names of sites you opened."),
+  done: (r) => T("Rapor yazıldı: ", "Report written: ") + r.path + ". " + r.warning,
+};
+
+// The checks (what `autodpi doctor` printed): the result is a list of its
+// own, shown in a card below.
+const DOCTOR = {
+  id: "doctor", group: "svc", path: "/api/doctor", sym: "k-pulse", color: "mint", label: T("Çalıştır", "Run"), title: T("Denetimleri çalıştır", "Run the checks"),
+  note: T("Kurulum, yardımcı programlar, başka tüneller ve DNS ayarları gözden geçirilir; sonuçlar aşağıda listelenir.", "The install, the helper programs, other tunnels and the DNS settings are looked over; the results are listed below."),
+  done: (r) => { showChecks(r.checks || []); return T("Denetimler tamamlandı.", "The checks are done."); },
+};
+
+function showChecks(checks) {
+  $("doctorcard").hidden = false;
+  $("doctorwhen").textContent = new Date().toLocaleTimeString(LOC);
+  $("doctorrows").replaceChildren(...checks.map((c) => {
+    const li = el("li");
+    const cls = c.ok ? "ok" : (c.info ? "info" : "bad");
+    li.append(el("span", c.ok ? "✓" : (c.info ? "·" : "✗"), "dmark " + cls), el("span", c.name, "dname"), el("span", c.detail || "", "ddet"));
+    return li;
+  }));
+  $("doctorcard").scrollIntoView({ block: "nearest" });
+}
+
+// GoodbyeDPI and zapret (Windows): AutoDPI cannot work next to them. Looked
+// for now; when one runs, the page offers to stop it (administrator).
+const CONFLICT = {
+  id: "conflict", group: "svc", path: "/api/conflict", sym: "i-shield", color: "red", label: T("Denetle", "Check"), title: T("GoodbyeDPI ve zapret", "GoodbyeDPI and zapret"),
+  note: T("AutoDPI bunlardan biri açıkken çalışamaz, kapanmasını bekler. Açık olan varsa buradan durdurulur.", "AutoDPI cannot work while one of them runs and waits for it to close. One that runs can be stopped here."),
+  // The look and, when one runs, the stop: one action, so the button stays
+  // off until the permission prompt has been answered.
+  run: async () => {
+    const r = await api("POST", "/api/conflict");
+    if (!r.name) return T("GoodbyeDPI ya da zapret çalışmıyor.", "Neither GoodbyeDPI nor zapret is running.");
+    if (!confirm(T(r.name + " çalışıyor. Durdurulsun mu? Windows hizmeti olarak kuruluysa açılışta da başlamaz. Yönetici izni sorulur.",
+      r.name + " is running. Stop it? If it is set up as a Windows service it will not start at boot either. Administrator permission is asked."))) return T(r.name + " çalışıyor.", r.name + " is running.");
+    msg(T("Durduruluyor… (yönetici izni penceresini onaylayın)", "Stopping… (approve the permission prompt)"), false, true);
+    const s = await api("POST", "/api/conflict/stop");
+    return s.name ? T(s.name + " hâlâ çalışıyor; penceresini elle kapatın.", s.name + " is still running; close its window by hand.") : T("Durduruldu. AutoDPI birkaç saniye içinde devreye girer.", "Stopped. AutoDPI takes over within a few seconds.");
+  },
+};
+
+// "Try the states": the service reports the chosen state for 20 seconds, so
+// the icon, the window and this page can be seen in it. The traffic is not
+// touched. An error brings a hidden icon back after about 10 seconds, as a
+// real one would.
+const SHOW_STATE = {
+  id: "show-state", group: "svc", sym: "k-dot", color: "indigo", label: T("Göster", "Show"), title: T("Durumları dene", "Try the states"),
+  note: T("Seçilen durum 20 saniye boyunca simgede, pencerede ve bu sayfada görünür; trafik etkilenmez. Hata seçilirse gizli simge yaklaşık 10 saniye sonra geri gelir ve deneme bitince yine gider.",
+    "The chosen state shows for 20 seconds on the icon, in the window and on this page; the traffic is not touched. With Error, a hidden icon comes back after about 10 seconds and goes again when the test ends."),
+  choices: [["error", T("Hata", "Error")], ["starting", T("Başlıyor", "Starting")], ["standby", T("Beklemede", "Standby")],
+    ["paused", T("Duraklatıldı", "Paused")], ["offline", T("Çevrimdışı", "Offline")], ["active", T("Aktif", "Active")]],
+  run: async (state) => {
+    const r = await api("POST", "/api/show-state", { state });
+    return T("Deneme başladı; " + r.seconds + " saniye sürer.", "The test started; it lasts " + r.seconds + " seconds.");
+  },
+};
+
+// A proxy setting left pointing at this computer (Windows; the macOS app
+// shows it itself).
+const PROXY = {
+  id: "proxy", group: "svc", path: "/api/proxy", sym: "k-globe", color: "orange", label: T("Denetle", "Check"), title: T("Kalmış proxy ayarı", "A proxy setting left behind"),
+  note: T("Başka bir araç (Psiphon, Ultrasurf, ByeDPI'ın proxy kipi) kapanırken tarayıcıların proxy ayarını bu bilgisayarda bırakabilir; o zaman hiçbir site açılmaz. Varsa buradan kapatılır.",
+    "Another tool (Psiphon, Ultrasurf, ByeDPI's proxy mode) can leave the browsers' proxy setting pointing at this computer when it closes; then no site opens. One that is there is turned off here."),
+  run: async () => {
+    const r = await api("POST", "/api/proxy");
+    if (!r.proxy) return T("Tarayıcıların proxy ayarı bu bilgisayarı göstermiyor.", "The browsers' proxy setting does not point at this computer.");
+    const at = r.proxy.host + ":" + r.proxy.port;
+    if (!confirm(T("Proxy ayarı " + at + " adresini gösteriyor" + (r.proxy.alive ? " (orada bir program çalışıyor)" : " (orada çalışan bir program yok)") + ". Kapatılsın mı?",
+      "The proxy setting points at " + at + (r.proxy.alive ? " (a program runs there)" : " (nothing runs there)") + ". Turn it off?"))) return T("Proxy ayarı açık kaldı.", "The proxy setting stays on.");
+    const c = await api("POST", "/api/proxy/clear");
+    return c.proxy ? T("Proxy ayarı hâlâ açık.", "The proxy setting is still on.") : T("Proxy ayarı kapatıldı.", "The proxy setting was turned off.");
+  },
+};
+
 const CLEAR_LOGS = {
   id: "clear-logs", group: "svc", sym: "i-trash", color: "gray", label: T("Temizle", "Clear"), title: T("Günlükleri temizle", "Clear logs"),
   note: T("Servis günlüğü, çökme günlüğü ve olay kaydı silinir.", "The service log, the crash log and the event journal are deleted."),
@@ -760,11 +997,11 @@ const CLEAR_LOGS = {
   done: (r) => T("Günlükler temizlendi (", "Logs cleared (") + Math.round((r.freed_bytes || 0) / 1024) + " KB).",
 };
 
-function runMaint(a, b) {
+function runMaint(a, b, sel) {
   return async () => {
     if (a.confirm && !confirm(a.confirm)) return;
     b.disabled = true;
-    try { msg(a.done(await api("POST", a.path || "/api/maint/" + a.id))); }
+    try { msg(a.run ? await a.run(sel && sel.value) : a.done(await api("POST", a.path || "/api/maint/" + a.id)), false, a.sticky); }
     catch (e) { msg(a.title + ": " + e.message, true); }
     b.disabled = false;
     refresh();
@@ -773,14 +1010,22 @@ function runMaint(a, b) {
 $("logclear").onclick = runMaint(CLEAR_LOGS, $("logclear"));
 
 function renderMaint() {
-  for (const a of [...MAINT, CLEAR_LOGS]) {
+  for (const a of [...MAINT, DOCTOR, CONFLICT, PROXY, REPORT, SHOW_STATE, CLEAR_LOGS]) {
     const li = el("li"), ic = el("span", null, "ico lg " + a.color), t = el("div", null, "t");
+    li.id = "maint-li-" + a.id;
+    li.hidden = a === REPORT || a === DOCTOR || a === CONFLICT || a === PROXY; // until loadConfig says this server can
     ic.append(icon(a.sym));
     t.append(el("b", a.title), el("small", a.note));
     const b = el("button", a.label, "btn" + (a.danger ? " danger" : ""));
     b.type = "button";
-    b.onclick = runMaint(a, b);
-    li.append(ic, t, b);
+    let sel = null;
+    if (a.choices) {
+      sel = el("select", null, "maintsel");
+      sel.setAttribute("aria-label", a.title);
+      for (const [v, label] of a.choices) sel.append(new Option(label, v));
+    }
+    b.onclick = runMaint(a, b, sel);
+    li.append(...(sel ? [ic, t, sel, b] : [ic, t, b]));
     $("maint-" + a.group).append(li);
   }
 }

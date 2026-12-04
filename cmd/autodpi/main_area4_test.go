@@ -139,8 +139,39 @@ func TestArea4_ExitCodesAndUsage(t *testing.T) {
 		}
 	}
 	for _, a := range []string{"version", "--version", "-v"} {
-		if r := e.run(t, a); r.code != 0 || !regexp.MustCompile(`^autodpi \S+ \(darwin/\w+, yardımcı programlar gömülü: (evet|hayır)\)\n$`).MatchString(r.out) {
+		if r := e.run(t, a); r.code != 0 || !regexp.MustCompile(`^autodpi \S+ \(darwin/\w+, yardımcı programlar gömülü: (evet|hayır)(, derleme [0-9a-f]{7}(-dirty)?)?\)\n$`).MatchString(r.out) {
 			t.Errorf("%s: %+v", a, r)
+		}
+	}
+	// `logged`: a command's output goes to a file, its exit code comes back.
+	logf := filepath.Join(e.home, "logged.txt")
+	if r := e.run(t, "logged", logf, "version"); r.code != 0 || r.out != "" {
+		t.Errorf("logged version: %+v", r)
+	}
+	if b, _ := os.ReadFile(logf); !strings.HasPrefix(string(b), "autodpi ") {
+		t.Errorf("logged version wrote %q", b)
+	}
+	if r := e.run(t, "logged", logf, "bogus"); r.code != 2 {
+		t.Errorf("logged bogus: %+v", r)
+	}
+	if b, _ := os.ReadFile(logf); !strings.Contains(string(b), "bilinmeyen komut") || strings.Contains(string(b), "helper binaries") {
+		t.Errorf("logged bogus wrote %q (the file starts afresh each time)", b)
+	}
+	if r := e.run(t, "logged", logf); r.code != 2 {
+		t.Errorf("logged without a command: %+v", r)
+	}
+	// A command that takes nothing does not run when it is given something:
+	// `pause --help` used to pause. Help is help, anything else is refused.
+	for _, c := range []string{"pause", "resume", "status", "networks", "doctor", "add", "remove", "maint", "update", "selftest"} {
+		for _, h := range []string{"--help", "-h", "help"} {
+			if r := e.run(t, c, h); r.code != 0 || !strings.Contains(r.out, "install") || r.err != "" {
+				t.Errorf("%s %s: %+v", c, h, r)
+			}
+		}
+	}
+	for _, c := range []string{"pause", "resume", "status", "networks", "doctor"} {
+		if r := e.run(t, c, "now"); r.code != 2 || !strings.Contains(r.err, "argüman almaz") || r.out != "" {
+			t.Errorf("%s now: %+v", c, r)
 		}
 	}
 	// every client command without a daemon: one clean line on stderr, exit 1, nothing on stdout

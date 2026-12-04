@@ -703,8 +703,22 @@ func cleanup(p paths.Set) {
 	_ = fsRemoveAll(WorkDir(p))
 }
 
-// copyTree copies a file or a directory tree, keeping the executable bits.
+// copyTree copies a file or a directory tree, keeping the executable bits and
+// the modification times. The times matter to Finder: it compares them when a
+// newer AutoDPI is dragged over the installed one, and an app copied here
+// carried the time of the install, so Finder could call the installed copy
+// "newer" and the one being dragged in "older".
 func copyTree(src, dst string) error {
+	if err := copyTreeData(src, dst); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(src); err == nil {
+		_ = os.Chtimes(dst, fi.ModTime(), fi.ModTime())
+	}
+	return nil
+}
+
+func copyTreeData(src, dst string) error {
 	fi, err := os.Lstat(src)
 	if err != nil {
 		return err

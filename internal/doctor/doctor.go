@@ -4,6 +4,7 @@ package doctor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/audit"
+	"github.com/Shuushi0/AutoDPI/internal/config"
 	"github.com/Shuushi0/AutoDPI/internal/embedded"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/netx"
@@ -47,6 +49,22 @@ func Run(p paths.Set) []Check {
 	root := sysx.IsRoot()
 	add(Check{Name: i18n.T("root yetkisi", "root privileges"), OK: root, Info: true,
 		Detail: map[bool]string{true: i18n.T("evet", "yes"), false: i18n.T("hayır (kurulum ve TUN için "+sysx.AdminHint()+" gerekir)", "no (installing and the TUN need "+sysx.AdminHint()+")")}[root]})
+
+	// The service ignores a settings file it cannot read and runs on the
+	// defaults: here is where the reason can be read.
+	switch _, err := config.Load(p.Config); {
+	case err == nil:
+		detail := p.Config
+		if _, serr := os.Stat(p.Config); errors.Is(serr, os.ErrNotExist) {
+			detail = i18n.T("henüz yok; varsayılan ayarlar kullanılıyor (ilk kayıtta oluşur)", "none yet; the defaults are in use (made by the first save)")
+		}
+		add(Check{Name: i18n.T("ayar dosyası", "settings file"), OK: true, Detail: detail})
+	case errors.Is(err, os.ErrPermission):
+		add(Check{Name: i18n.T("ayar dosyası", "settings file"), Info: true, Detail: err.Error()})
+	default:
+		add(Check{Name: i18n.T("ayar dosyası", "settings file"),
+			Detail: i18n.T("okunamadı, servis varsayılan ayarlarla çalışır: ", "could not be read, the service runs on the defaults: ") + err.Error()})
+	}
 
 	bins, err := embedded.Prepare(embedded.ToolDir(p.Bin))
 	if err != nil {

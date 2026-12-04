@@ -98,6 +98,11 @@
         <button id="heroretry" type="button" class="btn primary" hidden>[[Şimdi dene|Try now]]</button>
       </div>
     </div>
+    <div id="trialstrip" class="trialstrip" hidden>
+      <span id="trialstriptext"></span>
+      <button id="trialstripinstall" type="button" class="btn primary sm" hidden>[[Şimdi kur|Install now]]</button>
+      <button id="trialstripstop" type="button" class="btn sm">[[Denemeyi durdur|Stop the trial]]</button>
+    </div>
     <div id="traffic" class="traffic">
       <div class="traffic-h"><b>[[Trafik|Traffic]]</b><span>[[servis başladığından beri|since the service started]]</span></div>
       <div id="o-bar" class="fbar" aria-hidden="true"><i class="b-direct"></i><i class="b-fb"></i><i class="b-pass"></i></div>
@@ -162,6 +167,25 @@
       <button type="submit" class="btn primary"><svg aria-hidden="true"><use href="#i-plus"/></svg>[[Ekle|Add]]</button>
       <span class="hint">[[Elle eklenenler kendiliğinden yeniden sınanmaz.|Manual entries are not re-tested on their own.]]</span>
     </form>
+  </article>
+  <article class="card s12">
+    <form id="checkform" class="addbar">
+      <label for="checkhost" class="addlbl">[[Siteyi denetle|Check a site]]</label>
+      <input id="checkhost" class="grow" placeholder="[[alan-adi.com|domain.com]]" autocomplete="off" spellcheck="false" required>
+      <button type="submit" id="checkbtn" class="btn">[[Denetle|Check]]</button>
+      <span class="hint">[[Bir site açılmıyorsa buraya yazın: bu ağda engelli mi, hangi motor açıyor, şimdi bakılır. Bir dakika sürebilir.|When a site does not open, type it here: whether it is blocked on this network and which engine opens it is looked at now. This can take a minute.]]</span>
+    </form>
+    <div id="checkout" class="checkout" role="status" aria-live="polite" hidden>
+      <div class="checkhead"><b id="checkverdict"></b><span id="checkwhat"></span></div>
+      <ul id="checkrows" class="checkrows mono"></ul>
+      <div class="checkact"><button type="button" id="checkadd" class="btn sm primary" hidden>[[Listeye ekle|Add to the list]]</button> <button type="button" id="checklab" class="btn sm" hidden title="[[Bu ağda hangi tekniğin bu siteyi açtığını tek tek ölçer; birkaç dakika sürebilir.|Measures one by one which technique opens this site on this network; can take a few minutes.]]">[[Ayrıntılı ölç|Measure in detail]]</button></div>
+      <pre id="checklabout" class="labout mono" hidden></pre>
+    </div>
+  </article>
+  <article id="unopenedcard" class="card s12" hidden>
+    <div class="card-h"><h3>[[Açılamayanlar|Did not open]]</h3><span id="u-count" class="aside"></span></div>
+    <p class="hint">[[AutoDPI bu sitelere bağlanmayı denedi; ne doğrudan ne de bir motorla açabildi. Site kapalı olabilir ya da bu ağdaki engel aşılamıyor olabilir. Servis yeniden başlayınca bu liste boşalır.|AutoDPI tried to connect to these sites and could open them neither directly nor through an engine. The site may be down, or the block on this network cannot be got around. The list empties when the service restarts.]]</p>
+    <ul id="u-list" class="rows urows"></ul>
   </article>
   <article class="card s12">
     <div class="toolbar">
@@ -257,6 +281,16 @@
             <input id="local_domains" spellcheck="false" autocomplete="off" placeholder="corp.example.com, intranet.okul.edu.tr">
             <p class="fhelp">[[Bu adların DNS soruları ağın kendi DNS'ine gider (şirket, okul ağları). .local, .lan, .corp, .internal ve tek kelimelik adlar zaten öyle.|DNS questions for these names go to the network's own DNS (company or school networks). .local, .lan, .corp, .internal and single-word names already do.]]</p>
           </div>
+          <div class="field">
+            <label for="direct_domains" class="ftitle">[[Dokunulmayacak siteler|Sites to leave alone]] <code>direct_domains</code></label>
+            <input id="direct_domains" spellcheck="false" autocomplete="off" placeholder="banka.com.tr, obs.okul.edu.tr">
+            <p class="fhelp">[[Bu sitelere ve alt adlarına giden bağlantılar olduğu gibi çıkar: AutoDPI araya girmez, motor denemez, listeye almaz. AutoDPI açıkken düzgün çalışmayan bir site ya da program için (banka, okul portalı, oyun).|Connections to these sites and the names under them go out as they are: AutoDPI does not step in, tries no engine and never lists them. For a site or program that does not work properly while AutoDPI is on (a bank, a school portal, a game).]]</p>
+          </div>
+          <div class="field">
+            <label for="doh_servers" class="ftitle">[[DNS sunucuları|DNS servers]] <code>doh_servers</code></label>
+            <input id="doh_servers" spellcheck="false" autocomplete="off" placeholder="1.1.1.1, 1.0.0.1">
+            <p class="fhelp">[[AutoDPI açıkken alan adları bu sunuculara şifreli olarak (DoH) sorulur; yalnızca IP adresi yazılır. Boş bırakılırsa 1.1.1.1 ve 1.0.0.1. Örnekler: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). AutoDPI açıkken sistemin kendi DNS ayarı (yönlendiricideki süzgeç, Pi-hole gibi) kullanılmaz.|While AutoDPI is on, names are asked of these servers, encrypted (DoH); IP addresses only. Left empty: 1.1.1.1 and 1.0.0.1. Examples: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). While AutoDPI is on, the system's own DNS setting (a filter on the router, a Pi-hole) is not used.]]</p>
+          </div>
         </div>
       </article>
       <article class="card">
@@ -264,11 +298,13 @@
         <label class="swrow"><span class="t"><b>[[DNS devralma|DNS takeover]]</b><small>[[Yakalama açıkken sistemin DNS'i 1.1.1.1'e yönlenir.|While the capture is up the system resolver points at 1.1.1.1.]] <code>dns_takeover</code></small></span><input id="dns_takeover" type="checkbox" class="sw-in"><span class="track" aria-hidden="true"></span></label>
         <label class="swrow"><span class="t"><b>[[QUIC engelle|Block QUIC]]</b><small>[[Listedeki sitelere QUIC (UDP/443) reddedilir; uygulamalar motorların çalıştığı TCP'ye düşer.|QUIC (UDP/443) to listed sites is refused, so their apps fall back to TCP, where the engines work.]] <code>block_quic</code></small></span><input id="block_quic" type="checkbox" class="sw-in"><span class="track" aria-hidden="true"></span></label>
         <label class="swrow"><span class="t"><b>[[Sessiz engelde tüm motorlar|All engines on silent blocks]]</b><small>[[Yanıtsız kalan bağlantıda yalnız ilk motor değil, sıradaki motorlar da denenir. Paketleri sessizce düşüren ağlar için; yavaş bağlantılarda trafiği artırır.|A flow that only times out tries every engine, not just the first. For networks that drop packets silently; adds traffic on slow links.]] <code>escalate_on_silence</code></small></span><input id="escalate_on_silence" type="checkbox" class="sw-in"><span class="track" aria-hidden="true"></span></label>
+        <label class="swrow menubar" hidden><span class="t"><b>[[Renkli menü çubuğu simgesi|Colored menu bar icon]]</b><small>[[Kapalıyken simge macOS'un kendi simgeleri gibi tek renktir. Hemen uygulanır; Kaydet'e basmak ve parola gerekmez.|Off, the icon is plain like macOS's own icons. Applies at once; no Save and no password.]]</small></span><input id="menubar_color" data-name="color" type="checkbox" class="sw-in"><span class="track" aria-hidden="true"></span></label>
+        <label class="swrow menubar" hidden><span class="t"><b>[[Durumu menü çubuğunda yaz|Show the state in the menu bar]]</b><small>[[Simgenin yanında "Aktif", "Duraklatıldı" gibi yazar. Hemen uygulanır; Kaydet'e basmak ve parola gerekmez.|Writes "Active", "Paused" and so on beside the icon. Applies at once; no Save and no password.]]</small></span><input id="menubar_text" data-name="text" type="checkbox" class="sw-in"><span class="track" aria-hidden="true"></span></label>
       </article>
     </div>
     <div id="savebar" class="savebar">
       <span id="dirtytext" class="dirty">[[Değişiklik yok|No changes]]</span>
-      <span class="hint">[[Kaydetmek yönetici izni ister; uygulanması için servisi yeniden başlatın (Bakım). Dil hemen değişir.|Saving asks for administrator permission; restart the service (Maintenance) to apply it. The language changes at once.]]</span>
+      <span class="hint">[[Kaydetmek yönetici izni ister. Gerekirse servis yeni ayarlarla birkaç saniyeliğine kendiliğinden yeniden başlar; dil ve altında "yeniden başlatmadan uygulanır" yazanlar hemen uygulanır.|Saving asks for administrator permission. When needed the service restarts by itself with the new settings, for a few seconds; the language and those marked "applies without restarting" apply at once.]]</span>
       <button id="cfgreset" type="button" class="btn" disabled>[[Geri al|Revert]]</button>
       <button id="cfgsave" type="submit" class="btn primary" disabled>[[Kaydet|Save]]</button>
     </div>
@@ -286,6 +322,10 @@
     <article class="card">
       <div class="card-h"><span class="ico gray"><svg><use href="#i-cpu"/></svg></span><h3>[[Servis|Service]]</h3><span id="m-svc" class="aside"></span></div>
       <ul id="maint-svc" class="mlist"></ul>
+    </article>
+    <article id="doctorcard" class="card" hidden>
+      <div class="card-h"><h3>[[Denetim sonuçları|Results of the checks]]</h3><span id="doctorwhen" class="aside"></span></div>
+      <ul id="doctorrows" class="rows drows"></ul>
     </article>
     <article class="card danger">
       <div class="card-h"><span class="ico red"><svg><use href="#i-warn"/></svg></span><h3>[[Sıfırlama|Reset]]</h3><span class="aside">[[elle eklediklerin kalır|your manual entries stay]]</span></div>

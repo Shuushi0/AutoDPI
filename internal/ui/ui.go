@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"embed"
@@ -18,10 +19,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
+	"github.com/Shuushi0/AutoDPI/internal/sysx"
 )
 
 //go:embed web
@@ -42,8 +45,42 @@ type Server struct {
 	// /api/tray/{action}): the Windows tray app's, or in a plain `autodpi ui`
 	// only "start-service" when the service is installed.
 	Tray map[string]func() error
+	// TrayState is what the hosting app adds to the answer of GET /api/tray,
+	// for the page to decide what to offer (the Windows window: whether the
+	// service is installed, whether this copy can install it).
+	TrayState func() map[string]any
+	// Report writes the support report (package report) and returns its
+	// path; nil where this server cannot (the tray app is not the program
+	// that is asked: there the Windows menu has the report).
+	Report func(ctx context.Context) (string, error)
+	// Doctor runs the checks of `autodpi doctor`, and Lab measures which
+	// technique opens a site on this network (`autodpi lab`); both were
+	// command-line only, and nobody is asked to open a terminal any more.
+	// The Windows tray app runs them through the permission prompt.
+	Doctor func() []Check
+	Lab    func(ctx context.Context, host string) (string, error)
+	// Conflict names a running program that gets in AutoDPI's way (GoodbyeDPI,
+	// zapret; "" for none) and StopConflicts stops it. Windows only: nil
+	// elsewhere, and the page then has no such button.
+	Conflict      func() string
+	StopConflicts func() error
+	// MenuBar reads how the macOS menu bar icon looks ("color": the colored
+	// shield, "text": the state written beside it) and SetMenuBar changes
+	// one. These are the menu bar app's own preferences, not config.json:
+	// they apply at once and ask for no password. macOS only: nil
+	// elsewhere, and the page has no such switches.
+	MenuBar    func() map[string]bool
+	SetMenuBar func(name string, on bool) error
+	// Proxy finds a proxy setting left pointing at this computer (nil for
+	// none) and ClearProxy turns it off. Windows' tray app, which runs as
+	// the user whose setting it is; nil elsewhere (the macOS app has a card
+	// of its own), and the page then has no such row.
+	Proxy      func() *sysx.LocalProxy
+	ClearProxy func() error
 
 	saveMu sync.Mutex // serialises config saves
+
+	lastUse atomic.Int64 // when the page last asked for anything (unix nanoseconds)
 
 	// hosts are the accepted Host header values (set by Listen or by tests).
 	hosts map[string]bool
@@ -82,9 +119,21 @@ func (s *Server) Listen() (net.Listener, string, error) {
 	return ln, "http://127.0.0.1:" + port + "/?t=" + s.Token, nil
 }
 
+// IdleFor is how long the page has asked for nothing (an open page asks
+// every few seconds while it is in view).
+func (s *Server) IdleFor() time.Duration {
+	return time.Since(time.Unix(0, s.lastUse.Load()))
+}
+
 // Serve runs the HTTP server on ln until it is closed.
 func (s *Server) Serve(ln net.Listener) error {
-	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Minute} // a save waits for the administrator prompt, which has no limit of its own: cut off earlier, a save that went through showed as "not saved"
+	s.lastUse.Store(time.Now().UnixNano())
+	h := s.Handler()
+	used := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.lastUse.Store(time.Now().UnixNano())
+		h.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: used, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Minute} // a save waits for the administrator prompt, which has no limit of its own: cut off earlier, a save that went through showed as "not saved"
 	err := srv.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
 		return nil
@@ -112,6 +161,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/maint/{action}", s.maint)
 	mux.HandleFunc("POST /api/update/{action}", s.update)
 	mux.HandleFunc("POST /api/add", s.add)
+	mux.HandleFunc("POST /api/test", s.test)
+	mux.HandleFunc("POST /api/report", s.report)
+	mux.HandleFunc("POST /api/doctor", s.doctor)
+	mux.HandleFunc("POST /api/lab", s.lab)
+	mux.HandleFunc("POST /api/conflict", s.conflict)
+	mux.HandleFunc("POST /api/conflict/stop", s.stopConflict)
+	mux.HandleFunc("POST /api/menubar", s.menuBar)
+	mux.HandleFunc("POST /api/show-state", s.showState)
+	mux.HandleFunc("POST /api/proxy", s.proxy)
+	mux.HandleFunc("POST /api/proxy/clear", s.clearProxy)
+	mux.HandleFunc("GET /api/unopened", s.passthrough(ipc.Request{Cmd: "unopened"}, 10*time.Second))
 	mux.HandleFunc("POST /api/remove", s.remove)
 	mux.HandleFunc("GET /api/config", s.getConfig)
 	mux.HandleFunc("POST /api/config", s.putConfig)
@@ -153,6 +213,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// The language the pages are served in now: a page loaded in another
+	// one reloads (common.js api). The tray window stayed half English,
+	// half Turkish after the language was set back to the system's.
+	w.Header().Set("X-AutoDPI-Lang", i18n.Lang())
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -195,7 +259,15 @@ func (s *Server) trayActions(w http.ResponseWriter, r *http.Request) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	writeJSON(w, http.StatusOK, map[string]any{"actions": names})
+	out := map[string]any{"actions": names}
+	if s.TrayState != nil {
+		for k, v := range s.TrayState() {
+			if k != "actions" {
+				out[k] = v
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) trayAction(w http.ResponseWriter, r *http.Request) {

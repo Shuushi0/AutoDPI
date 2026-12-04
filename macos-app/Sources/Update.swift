@@ -118,9 +118,9 @@ enum UpdateFollower {
         }
         if let u = st.update, !u.latest.isEmpty, !u.skipped, u.latest != d.string(forKey: announcedKey) {
             if u.failed {
-                notify(loc("AutoDPI \(u.latest) kurulamadı", "AutoDPI \(u.latest) did not install"), loc("Kurulu sürüm çalışmaya devam ediyor. Ayrıntı menü çubuğundaki AutoDPI'de.", "The installed version keeps running. The details are in AutoDPI in the menu bar."))
+                notify(loc("AutoDPI \(u.latest) kurulamadı", "AutoDPI \(u.latest) did not install"), loc("Kurulu sürüm çalışmaya devam ediyor. Ayrıntı menü çubuğundaki AutoDPI'da.", "The installed version keeps running. The details are in AutoDPI in the menu bar."))
             } else {
-                notify(loc("AutoDPI \(u.latest) hazır", "AutoDPI \(u.latest) is out"), loc("Kurmak için menü çubuğundaki AutoDPI'yi açın.", "Open AutoDPI in the menu bar to install it."))
+                notify(loc("AutoDPI \(u.latest) hazır", "AutoDPI \(u.latest) is out"), loc("Kurmak için menü çubuğundaki AutoDPI'ı açın.", "Open AutoDPI in the menu bar to install it."))
             }
             d.set(u.latest, forKey: announcedKey)
         }
@@ -141,9 +141,15 @@ enum UpdateFollower {
         // Only once this copy is gone: a new one that finds it still closing
         // exits at once (main.swift), and a fixed one-second wait lost that
         // race on a busy machine, leaving no menu bar item at all.
-        p.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open -n \"$0\"",
+        // A copy started for an error comes back as one: an ordinary start
+        // would unhide the icon for good and open the panel.
+        let again = AppStore.shared.problemMode ? " --args --problem" : ""
+        p.arguments = ["-c", "i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done; /usr/bin/open -n \"$0\"" + again,
                        Bundle.main.bundlePath, String(ProcessInfo.processInfo.processIdentifier)]
         do { try p.run() } catch { relaunching = false; return }
+        // The settings page stays open: a language changed there brought the
+        // app back in it, and the page itself went away.
+        SettingsLauncher.shared.detach()
         NSApp.terminate(nil)
     }
 
@@ -217,5 +223,35 @@ struct UpdateBanner: View {
         }
         .buttonStyle(.plain)
         .disabled(store.busy)
+    }
+}
+
+/// Version numbers of the app and of the service ("0.1.3"), compared part by
+/// part.
+enum AppVersion {
+    static func parts(_ v: String) -> [Int] {
+        v.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+    }
+
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let x = parts(a), y = parts(b)
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+
+    /// The version this app is, and with it the service program it carries.
+    static var mine: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+
+    static func bundle(_ a: Bundle, isNewerThan b: Bundle) -> Bool {
+        let av = a.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let bv = b.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        if isNewer(av, than: bv) { return true }
+        if isNewer(bv, than: av) { return false }
+        let ab = a.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        let bb = b.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return isNewer(ab, than: bb)
     }
 }

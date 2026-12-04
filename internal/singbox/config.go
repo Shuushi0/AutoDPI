@@ -63,8 +63,9 @@ type Options struct {
 	StrictRoute   bool // TUN strict_route (Windows: WFP filters against multi-homed DNS leaks)
 	LogLevel      string
 	DirectProcs   []string // processes whose own traffic must never be captured
+	DirectDomains []string // sites, with every name under them, that go out untouched (config direct_domains)
 	SpoofSNI      string   // decoy server name for TLSSpoof engines, default www.google.com
-	SpoofMethod   string   // how the server discards the decoy, default wrong-sequence
+	SpoofMethod   string   // how the server discards the decoy, default wrong-ack
 	WireGuard     *WireGuardProfile
 }
 
@@ -114,7 +115,9 @@ func writeSet(path string, domains []string) error {
 	defer os.Remove(f.Name()) // no-op after a successful rename
 	_, err = f.Write(append(b, '\n'))
 	if err == nil {
-		err = f.Chmod(0o644)
+		// The list is what the user visits: for sing-box, which runs as the
+		// daemon does, and for nobody else.
+		err = f.Chmod(0o600)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -248,8 +251,14 @@ func Build(o Options) ([]byte, error) {
 	if o.SpoofSNI == "" {
 		o.SpoofSNI = "www.google.com"
 	}
+	// wrong-ack: measured on Vodafone TR (2026-12-02), discord.com opened
+	// 10 of 10 times with it and with wrong-md5, never with wrong-sequence
+	// or wrong-checksum, whose decoy the DPI box saw through. Of the two,
+	// a segment that acknowledges data never sent is one every TCP stack
+	// must drop (RFC 5961); an MD5 option a server does not expect may be
+	// ignored, and the decoy then taken as data.
 	if o.SpoofMethod == "" {
-		o.SpoofMethod = "wrong-sequence"
+		o.SpoofMethod = "wrong-ack"
 	}
 
 	dns := dnsConfig(servers, o.LocalDNS, o.LocalSuffixes)
@@ -362,6 +371,12 @@ func Build(o Options) ([]byte, error) {
 		obj{"process_name": procs, "outbound": "direct"},
 		obj{"ip_is_private": true, "outbound": "direct"},
 	)
+	if len(o.DirectDomains) > 0 {
+		// Before the list and the observer: a site the user said to leave
+		// alone is left alone also when it is on the list, and keeps its
+		// QUIC (the rule below would refuse it).
+		rules = append(rules, obj{"domain_suffix": o.DirectDomains, "outbound": "direct"})
+	}
 	if o.BlockQUIC {
 		// Only listed (blocked) domains lose QUIC, so their apps fall back to
 		// TCP where the engines work. The default reject answers with ICMP

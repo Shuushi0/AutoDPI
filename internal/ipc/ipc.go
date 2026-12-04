@@ -33,6 +33,7 @@ type Request struct {
 	All    bool   `json:"all,omitempty"`
 	N      int    `json:"n,omitempty"`
 	Action string `json:"action,omitempty"` // for cmds "maint" and "update"
+	State  string `json:"state,omitempty"`  // for "maint" "show-state": the state to show
 	// Lang is the client's language, "tr" or "en": the daemon writes the
 	// errors it answers with in it. Call fills it in.
 	Lang string `json:"lang,omitempty"`
