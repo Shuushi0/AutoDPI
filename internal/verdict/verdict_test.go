@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,5 +174,63 @@ func TestIsBlockEvidence(t *testing.T) {
 		if got := IsBlockEvidence(probe.Result{Outcome: o}); got != want {
 			t.Errorf("%v: got %v, want %v", o, got, want)
 		}
+	}
+}
+
+// certWorld is a network whose DPI also cuts TLS 1.2 flows at the server's
+// certificate when the ClientHello hid the name, with a splitting engine and a
+// decoy engine (tlsspoof's way).
+func certWorld(t *testing.T) (*world, observer.Engine, observer.Engine) {
+	t.Helper()
+	w := newWorld(t, fakenet.Reset)
+	w.censor.CertRule = true
+	decoy, err := fakenet.NewSplitEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(decoy.Close)
+	decoy.Decoy = "www.example" + fakenet.DecoySuffix
+	decoy.Rewrite = w.engine.Rewrite
+	return w, observer.Engine{Name: "split", Addr: w.engine.Addr()}, observer.Engine{Name: "decoy", Addr: decoy.Addr()}
+}
+
+// The splitting engine opens the TLS 1.3 handshake browsers make, but a
+// TLS 1.2-only client is cut at the certificate: the decoy engine, which
+// opens both, is the one picked.
+func TestEngineMustOpenTLS12Too(t *testing.T) {
+	w, split, decoy := certWorld(t)
+	got := w.validator(split, decoy).Check(context.Background(), "example.com", []netip.Addr{w.ip}, false)
+	if got.Kind != Blocked || got.Engine != "decoy" {
+		t.Fatalf("got %+v", got)
+	}
+	if r := got.Engines["split"]; !strings.HasPrefix(r, "tls1.3 only") {
+		t.Fatalf("split result %q, want it marked tls1.3 only", r)
+	}
+	if r := got.Engines["decoy"]; r != "ok" {
+		t.Fatalf("decoy result %q", r)
+	}
+}
+
+// With no engine that opens TLS 1.2, the first that opens TLS 1.3 is still
+// used: the site is blocked and browsers get through.
+func TestTLS13OnlyEngineStillListed(t *testing.T) {
+	w, split, _ := certWorld(t)
+	got := w.validator(split).Check(context.Background(), "example.com", []netip.Addr{w.ip}, false)
+	if got.Kind != Blocked || got.Engine != "split" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Without the certificate rule the first engine opens both and the search
+// stops there, as before.
+func TestFirstEngineThatOpensBothStops(t *testing.T) {
+	w := newWorld(t, fakenet.Reset)
+	_, _, decoy := certWorld(t)
+	got := w.validator(observer.Engine{Name: "split", Addr: w.engine.Addr()}, decoy).Check(context.Background(), "example.com", []netip.Addr{w.ip}, false)
+	if got.Kind != Blocked || got.Engine != "split" || got.Engines["split"] != "ok" {
+		t.Fatalf("got %+v", got)
+	}
+	if _, asked := got.Engines["decoy"]; asked {
+		t.Fatal("the second engine was asked although the first opened both")
 	}
 }

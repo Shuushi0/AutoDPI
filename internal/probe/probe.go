@@ -55,6 +55,11 @@ type Prober struct {
 	Dial    Dial
 	Roots   *x509.CertPool // nil = system roots
 	Timeout time.Duration
+	// MaxVersion caps the TLS version offered; 0 offers what crypto/tls
+	// offers (TLS 1.3, which a server picks if it can). tls.VersionTLS12
+	// asks the way a TLS 1.2-only client does: the server's certificate then
+	// crosses the network unencrypted, and some DPI boxes act on it.
+	MaxVersion uint16
 }
 
 // ViaSocks returns a Dial that tunnels through a SOCKS5 proxy.
@@ -102,6 +107,7 @@ func (p *Prober) TLS(ctx context.Context, addr, sni string) Result {
 		ServerName:         sni,
 		InsecureSkipVerify: true, // verified by hand below so a bad cert is a result, not an error
 		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         p.MaxVersion,
 	})
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return res(classify(err), err)

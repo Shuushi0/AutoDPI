@@ -72,6 +72,54 @@ func Parse(b []byte) (string, error) {
 	return "", ErrNoSNI
 }
 
+// OffersTLS13 reports whether the ClientHello at the start of b offers TLS 1.3
+// (a supported_versions extension listing it). A client that does not offers
+// TLS 1.2 at most, and the server then sends its certificate unencrypted. When
+// b cannot be read as a ClientHello it answers true, the case that changes
+// nothing for the caller.
+func OffersTLS13(b []byte) bool {
+	if len(b) < 5 || b[0] != 0x16 || b[1] != 0x03 {
+		return true
+	}
+	body := handshakeBytes(b)
+	if len(body) < 4 || body[0] != 0x01 {
+		return true
+	}
+	hs := body[4:]
+	if n := int(body[1])<<16 | int(body[2])<<8 | int(body[3]); len(hs) > n {
+		hs = hs[:n]
+	}
+	c := cursor{b: hs}
+	c.skip(2 + 32)  // legacy_version + random
+	c.skip(c.u8())  // session_id
+	c.skip(c.u16()) // cipher_suites
+	c.skip(c.u8())  // compression_methods
+	extLen := c.u16()
+	if c.bad || extLen > c.left() {
+		return true // cut short: the extension may sit in the part we lack
+	}
+	ext := cursor{b: c.take(extLen)}
+	for ext.left() >= 4 {
+		typ, l := ext.u16(), ext.u16()
+		data := ext.take(l)
+		if ext.bad {
+			return true
+		}
+		if typ != 0x002b { // supported_versions
+			continue
+		}
+		list := cursor{b: data}
+		vs := cursor{b: list.take(list.u8())}
+		for vs.left() >= 2 {
+			if vs.u16() == 0x0304 {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 // handshakeBytes returns the payload of the consecutive handshake records at
 // the start of b (a cut-short last record is tolerated). With a single record
 // it aliases b.

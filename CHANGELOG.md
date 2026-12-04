@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2 — 2026-12-04
+
+- Some programs connect with the older kind of secure connection (TLS 1.2): the Discord app's updater on
+  Windows is one. On some networks the two usual engines open a site for the browser but not for these
+  programs, so the Discord app stayed on "Update failed" while discord.com opened in the browser (issue
+  #5). AutoDPI now tries each engine both ways and uses one that opens both. Sites it listed before are
+  moved to that engine at its next check, within a few minutes of the update. Sites you added by hand keep
+  the engine you chose.
+- When such a program opened a site that was not on the list yet, AutoDPI could take a connection that was
+  about to be cut for one that worked, and not try the next engine. It now waits for the server's whole
+  first answer before it decides.
+- **Measure in detail** now also measures each technique with TLS 1.2, in a row of its own under each site,
+  and says which techniques open a site only for browsers.
+
 ## 0.2.1 — 2026-12-04
 
 - macOS: on some Macs AutoDPI closed by itself a few seconds after it was opened, before its window could

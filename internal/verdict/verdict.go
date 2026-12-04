@@ -4,6 +4,7 @@ package verdict
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net"
 	"net/netip"
@@ -35,7 +36,7 @@ func (k Kind) String() string {
 
 type Verdict struct {
 	Kind    Kind
-	Engine  string            // first engine that opened the target (Blocked)
+	Engine  string            // engine for the target (Blocked): see Check
 	Direct  []probe.Result    // real-path attempts
 	Control probe.Result      // same address, neutral name
 	Engines map[string]string // per-engine outcome
@@ -77,6 +78,15 @@ type Validator struct {
 //
 // Check tests host (offered at ips, plus whatever it resolves to). With all
 // set it asks every engine instead of stopping at the first that works.
+//
+// An engine that opens the target is asked again the way a TLS 1.2-only
+// client asks (Windows programs built on Schannel, Discord's updater among
+// them). There the server's certificate is sent unencrypted, and a DPI can
+// cut the connection when it sees a blocked name in it that the client's
+// packets did not show (tlsrec and ciadpi split the name, tlsspoof does not).
+// The engine is the first that opens both; failing that, the first that opens
+// the TLS 1.3 handshake, which browsers make. An engine that opens only TLS 1.3
+// is reported as "tls1.3 only (...)", never with a leading "ok".
 func (v *Validator) Check(ctx context.Context, host string, ips []netip.Addr, all bool) Verdict {
 	out := Verdict{Kind: Unknown, Engines: map[string]string{}}
 	cand := append([]netip.Addr(nil), ips...)
@@ -125,16 +135,31 @@ func (v *Validator) Check(ctx context.Context, host string, ips []netip.Addr, al
 		}
 	}
 
+	partial := "" // first engine that opened only the TLS 1.3 handshake
 	for _, e := range v.Engines() {
 		p := &probe.Prober{Dial: probe.ViaSocks(e.Addr), Roots: v.Direct.Roots, Timeout: v.Direct.Timeout}
 		r := p.TLS(ctx, addr(target), host)
 		out.Engines[e.Name] = r.String()
-		if r.Outcome == probe.OK && out.Engine == "" {
+		if r.Outcome != probe.OK {
+			continue
+		}
+		p.MaxVersion = tls.VersionTLS12
+		if r12 := p.TLS(ctx, addr(target), host); !opensTLS12(r12) {
+			out.Engines[e.Name] = "tls1.3 only (tls1.2 " + r12.String() + ")"
+			if partial == "" {
+				partial = e.Name
+			}
+			continue
+		}
+		if out.Engine == "" {
 			out.Engine = e.Name
 			if !all {
 				break
 			}
 		}
+	}
+	if out.Engine == "" {
+		out.Engine = partial
 	}
 	hard := false
 	for _, r := range out.Direct {
@@ -156,6 +181,13 @@ func (v *Validator) Check(ctx context.Context, host string, ips []netip.Addr, al
 		out.Kind, out.Engine = Unknown, ""
 	}
 	return out
+}
+
+// opensTLS12 reports whether a TLS 1.2-only handshake through an engine went
+// through. An alert counts: it is a server that will not speak TLS 1.2 at
+// all, not a connection cut on the way.
+func opensTLS12(r probe.Result) bool {
+	return r.Outcome == probe.OK || r.Outcome == probe.Alert
 }
 
 func dedupe(in []netip.Addr) []netip.Addr {

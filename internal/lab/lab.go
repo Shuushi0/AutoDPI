@@ -6,6 +6,7 @@ package lab
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -180,88 +181,141 @@ func Run(ctx context.Context, o Options) error {
 		cols = append(cols, column{"sb:" + e.Name, probe.ViaSocks(e.Addr())})
 	}
 
-	// The measurement: two handshakes per cell, columns in parallel.
-	cell := make([][]string, len(targets))
-	for i := range cell {
-		cell[i] = make([]string, len(cols))
+	// The measurement: two handshakes per cell and TLS version, columns in
+	// parallel. TLS 1.2 is asked the way a TLS 1.2-only client asks (Windows
+	// programs built on Schannel, Discord's updater among them): the server's
+	// certificate then crosses the network unencrypted, and some DPI boxes cut
+	// the connection there although the TLS 1.3 handshake of a browser passes.
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.name
 	}
-	works := make([][]bool, len(targets))
-	for i := range works {
-		works[i] = make([]bool, len(cols))
+	hosts := make([]string, len(targets))
+	ips := make([]string, len(targets))
+	for i, t := range targets {
+		hosts[i], ips[i] = t.host, t.ip.String()
 	}
+	m := newMatrix(hosts, ips, names)
 	var wg sync.WaitGroup
 	for ti, t := range targets {
 		for ci, c := range cols {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				p := &probe.Prober{Dial: c.dial, Timeout: 6 * time.Second}
-				ok, haveFail, fail := 0, false, probe.Result{}
-				for try := 0; try < 2; try++ {
-					r := p.TLS(ctx, net.JoinHostPort(t.ip.String(), "443"), t.host)
-					if r.Outcome == probe.OK {
-						ok++
-					} else if !haveFail {
-						haveFail, fail = true, r
+			for vi, max := range []uint16{0, tls.VersionTLS12} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					p := &probe.Prober{Dial: c.dial, Timeout: 6 * time.Second, MaxVersion: max}
+					ok, haveFail, fail := 0, false, probe.Result{}
+					for try := 0; try < 2; try++ {
+						r := p.TLS(ctx, net.JoinHostPort(t.ip.String(), "443"), t.host)
+						// TLS 1.2: an alert is a server that will not speak it, not a
+						// cut on the way.
+						if r.Outcome == probe.OK || (max != 0 && r.Outcome == probe.Alert) {
+							ok++
+						} else if !haveFail {
+							haveFail, fail = true, r
+						}
 					}
-				}
-				works[ti][ci] = ok == 2
-				switch ok {
-				case 2:
-					cell[ti][ci] = "ok"
-				case 1:
-					cell[ti][ci] = "1/2"
-				default:
-					cell[ti][ci] = short(fail.Outcome)
-				}
-			}()
+					m.set(vi, ti, ci, ok, fail.Outcome)
+				}()
+			}
 		}
 	}
 	wg.Wait()
+	m.print(o.Out)
+	return nil
+}
 
-	tw := tabwriter.NewWriter(o.Out, 0, 0, 2, ' ', 0)
+// matrix holds the lab's results: for each target and column, one cell per
+// TLS version (0: what crypto/tls offers, TLS 1.3; 1: TLS 1.2 only).
+type matrix struct {
+	hosts, ips, cols []string
+	cell             [2][][]string
+	works            [2][][]bool
+}
+
+func newMatrix(hosts, ips, cols []string) *matrix {
+	m := &matrix{hosts: hosts, ips: ips, cols: cols}
+	for v := range 2 {
+		m.cell[v] = make([][]string, len(hosts))
+		m.works[v] = make([][]bool, len(hosts))
+		for i := range hosts {
+			m.cell[v][i] = make([]string, len(cols))
+			m.works[v][i] = make([]bool, len(cols))
+		}
+	}
+	return m
+}
+
+// set records a cell: ok handshakes out of two, and how the first failure ended.
+// Cells are distinct per call, so the probes may set them concurrently.
+func (m *matrix) set(v, ti, ci, ok int, fail probe.Outcome) {
+	m.works[v][ti][ci] = ok == 2
+	switch ok {
+	case 2:
+		m.cell[v][ti][ci] = "ok"
+	case 1:
+		m.cell[v][ti][ci] = "1/2"
+	default:
+		m.cell[v][ti][ci] = short(fail)
+	}
+}
+
+func (m *matrix) print(out io.Writer) {
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	fmt.Fprint(tw, i18n.T("HEDEF", "TARGET"), "\tIP")
-	for _, c := range cols {
-		fmt.Fprint(tw, "\t", c.name)
+	for _, c := range m.cols {
+		fmt.Fprint(tw, "\t", c)
 	}
 	fmt.Fprintln(tw)
-	for ti, t := range targets {
-		fmt.Fprintf(tw, "%s\t%s", t.host, t.ip)
-		for ci := range cols {
-			fmt.Fprint(tw, "\t", cell[ti][ci])
+	for ti := range m.hosts {
+		fmt.Fprintf(tw, "%s\t%s", m.hosts[ti], m.ips[ti])
+		for ci := range m.cols {
+			fmt.Fprint(tw, "\t", m.cell[0][ti][ci])
+		}
+		fmt.Fprintln(tw)
+		fmt.Fprint(tw, i18n.T("  TLS 1.2 ile", "  with TLS 1.2"), "\t")
+		for ci := range m.cols {
+			fmt.Fprint(tw, "\t", m.cell[1][ti][ci])
 		}
 		fmt.Fprintln(tw)
 	}
 	tw.Flush()
-	fmt.Fprintln(o.Out, i18n.T("\nok = iki el sıkışma da geçti · 1/2 = biri geçti · rst = reset · tmo = zaman aşımı · inj = sahte yanıt · cert = sertifika uyuşmadı · ref = reddedildi", "\nok = both handshakes passed · 1/2 = one passed · rst = reset · tmo = timeout · inj = injected reply · cert = certificate mismatch · ref = refused"))
+	fmt.Fprintln(out, i18n.T("\nok = iki el sıkışma da geçti · 1/2 = biri geçti · rst = reset · tmo = zaman aşımı · inj = sahte yanıt · cert = sertifika uyuşmadı · ref = reddedildi",
+		"\nok = both handshakes passed · 1/2 = one passed · rst = reset · tmo = timeout · inj = injected reply · cert = certificate mismatch · ref = refused"))
+	fmt.Fprintln(out, i18n.T("\"TLS 1.2 ile\" satırı, eski türden güvenli bağlantı kuran programlar içindir (ör. Discord'un Windows güncelleyicisi); tarayıcılar üstteki satırdaki gibi bağlanır.",
+		"The \"with TLS 1.2\" row is for programs that make the older kind of secure connection (Discord's updater on Windows, for one); browsers connect as in the row above."))
 
-	// Verdict: which columns open every host that direct cannot.
+	// Verdict: which columns open every host that direct cannot, either way.
 	var blocked []int
-	for ti := range targets {
-		if !works[ti][0] {
+	for ti := range m.hosts {
+		if !m.works[0][ti][0] || !m.works[1][ti][0] {
 			blocked = append(blocked, ti)
 		}
 	}
 	if len(blocked) == 0 {
-		fmt.Fprintln(o.Out, i18n.T("\nSonuç: direkt yol hepsini açıyor; bu ağda engel görünmüyor (ya da bir VPN trafiği sarıyor).", "\nResult: the direct path opens them all; nothing looks blocked on this network (or a VPN wraps the traffic)."))
-		return nil
+		fmt.Fprintln(out, i18n.T("\nSonuç: direkt yol hepsini açıyor; bu ağda engel görünmüyor (ya da bir VPN trafiği sarıyor).", "\nResult: the direct path opens them all; nothing looks blocked on this network (or a VPN wraps the traffic)."))
+		return
 	}
-	fmt.Fprintf(o.Out, i18n.T("\nDirekt yolun açamadığı %d hedef var. Hepsini açan teknikler:\n", "\n%d targets do not open directly. Techniques that open all of them:\n"), len(blocked))
+	fmt.Fprintf(out, i18n.T("\nDirekt yolun açamadığı %d hedef var. Hepsini açan teknikler:\n", "\n%d targets do not open directly. Techniques that open all of them:\n"), len(blocked))
 	any := false
-	for ci := 1; ci < len(cols); ci++ {
-		all := true
+	for ci := 1; ci < len(m.cols); ci++ {
+		all13, all12 := true, true
 		for _, ti := range blocked {
-			all = all && works[ti][ci]
+			all13 = all13 && m.works[0][ti][ci]
+			all12 = all12 && m.works[1][ti][ci]
 		}
-		if all {
-			fmt.Fprintf(o.Out, "  ✓ %s\n", cols[ci].name)
+		switch {
+		case all13 && all12:
+			fmt.Fprintf(out, "  ✓ %s\n", m.cols[ci])
+			any = true
+		case all13:
+			fmt.Fprintf(out, i18n.T("  ✓ %s (TLS 1.2 ile değil)\n", "  ✓ %s (not with TLS 1.2)\n"), m.cols[ci])
 			any = true
 		}
 	}
 	if !any {
-		fmt.Fprintln(o.Out, i18n.T("  (hiçbiri tek başına hepsini açmadı; tabloya bakın)", "  (none opens all of them alone; see the table)"))
+		fmt.Fprintln(out, i18n.T("  (hiçbiri tek başına hepsini açmadı; tabloya bakın)", "  (none opens all of them alone; see the table)"))
 	}
-	return nil
 }
 
 func short(o probe.Outcome) string {

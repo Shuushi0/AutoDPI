@@ -524,6 +524,12 @@ func blockEvidence(err error) bool {
 	if errors.Is(err, errInjected) || probe.IsReset(err) {
 		return true
 	}
+	// The server answered and the flow was then cut: a server that has
+	// started its handshake does not stop halfway. Silence there may still be
+	// the link.
+	if errors.Is(err, errCutInFlight) && !isTimeout(err) {
+		return true
+	}
 	// The code can be lost on the way (an error rebuilt from text); the
 	// English messages of macOS and Go are the fallback.
 	msg := err.Error()
@@ -729,12 +735,21 @@ func turnedAway(failures []outcome, engines int, fetched bool) bool {
 		if !f.connected || isTimeout(f.err) {
 			return false
 		}
+		if errors.Is(f.err, errCutInFlight) {
+			return false // the server answered: the cut came on the way, another path may pass
+		}
 		n++
 	}
 	return n == engines
 }
 
 var errInjected = errors.New("non-TLS reply to ClientHello")
+
+// errCutInFlight marks an attempt the server answered and something on the
+// way cut while the rest of the server's first flight was coming: the DPI
+// that resets a TLS 1.2 flow at the certificate. It wraps what ended the
+// read.
+var errCutInFlight = errors.New("cut during the server's first flight")
 
 // isTimeout reports whether err is silence (a deadline) rather than an answer.
 func isTimeout(err error) bool {
@@ -752,6 +767,12 @@ func tlsPrefix(b []byte) bool {
 // try dials, sends the ClientHello and waits for the first server bytes. On
 // success the returned attempt owns an open conn with deadlines cleared and a
 // pooled buffer holding the bytes (release it when they are written).
+//
+// For a client that offers TLS 1.2 at most it waits for the server's whole
+// first flight instead: the certificate then travels unencrypted, and a DPI
+// may cut the connection when it sees a blocked name in it, after the server's
+// first bytes have already come. Judged on those, the attempt would pass while
+// the client's handshake fails, and the next engine would never be tried.
 func (o *Observer) try(ctx context.Context, name string, dial func(context.Context) (net.Conn, error), hello []byte) *attempt {
 	t0 := time.Now()
 	a := &attempt{name: name}
@@ -805,6 +826,25 @@ func (o *Observer) try(ctx context.Context, name string, dial func(context.Conte
 			}
 		}
 	}
+	if !sni.OffersTLS13(hello) {
+		// The rest of the flight comes in the same round trip, so waiting for
+		// it costs no time. A buffer full before the end is taken as it is.
+		for idle := 0; !serverFlightDone(buf[:n]) && n < len(buf); {
+			m, err := conn.Read(buf[n:])
+			n += m
+			if serverFlightDone(buf[:n]) {
+				break
+			}
+			if err != nil {
+				return fail(fmt.Errorf("%w: %w", errCutInFlight, err))
+			}
+			if m == 0 {
+				if idle++; idle >= 100 {
+					return fail(io.ErrNoProgress)
+				}
+			}
+		}
+	}
 	if !stop() {
 		// The race was cancelled under us: the deadline poison may have landed.
 		return fail(context.Canceled)
@@ -812,6 +852,36 @@ func (o *Observer) try(ctx context.Context, name string, dial func(context.Conte
 	_ = conn.SetDeadline(time.Time{})
 	a.first, a.took = buf[:n], time.Since(t0)
 	return a
+}
+
+// serverFlightDone reports whether b, the server's bytes so far on a TLS 1.2
+// handshake, hold its whole first flight: a ServerHelloDone, a
+// ChangeCipherSpec (a resumed session, no certificate), an alert, or anything
+// that is not a handshake record. Handshake messages may span records.
+func serverFlightDone(b []byte) bool {
+	var hs []byte
+	for len(b) >= 5 {
+		typ, n := b[0], int(b[3])<<8|int(b[4])
+		if typ != 0x16 {
+			return true
+		}
+		if len(b)-5 < n {
+			break // the record is still on its way
+		}
+		hs = append(hs, b[5:5+n]...)
+		b = b[5+n:]
+	}
+	for len(hs) >= 4 {
+		if hs[0] == 0x0e { // ServerHelloDone
+			return true
+		}
+		n := int(hs[1])<<16 | int(hs[2])<<8 | int(hs[3])
+		if len(hs)-4 < n {
+			break
+		}
+		hs = hs[4+n:]
+	}
+	return false
 }
 
 func closeWrite(c net.Conn) {

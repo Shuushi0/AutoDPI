@@ -16,12 +16,14 @@ import (
 	"github.com/Shuushi0/AutoDPI/internal/socks"
 )
 
-// r4Hello is a minimal ClientHello record for serverName padded to ~size bytes.
+// r4Hello is a minimal TLS 1.3 ClientHello record for serverName padded to
+// ~size bytes.
 func r4Hello(serverName string, size int) []byte {
 	name := []byte(serverName)
 	l := 5 + len(name)
 	ext := []byte{0, 0, byte(l >> 8), byte(l), byte((l - 2) >> 8), byte(l - 2), 0, byte(len(name) >> 8), byte(len(name))}
 	ext = append(ext, name...)
+	ext = append(ext, 0, 0x2b, 0, 3, 2, 3, 4) // supported_versions: TLS 1.3
 	body := []byte{3, 3}
 	body = append(body, bytes.Repeat([]byte{7}, 32)...)
 	body = append(body, 0, 0, 2, 0x13, 0x01, 1, 0)

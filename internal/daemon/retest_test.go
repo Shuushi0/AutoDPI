@@ -472,3 +472,57 @@ func TestJournalHoldsOnlyListChangesFromJudgeAndRetest(t *testing.T) {
 		t.Fatalf("journal kinds %v, want just [listed]", kinds)
 	}
 }
+
+// An entry whose engine opens only the TLS 1.3 handshake moves to the engine
+// the check picked for opening TLS 1.2 too; with none better it stays.
+func TestRetestMovesOffTLS13OnlyEngine(t *testing.T) {
+	d, f := rig(t, Options{})
+	engage(t, d, f)
+	key := "asn:15897"
+	_, _ = d.st.Add(key, store.Entry{Domain: "discord.com", Engine: "tlsrec", Source: store.SourceAuto})
+	ctx := context.Background()
+
+	only := "tls1.3 only (tls1.2 reset (EOF))"
+	f.set(func(f *fakeSys) {
+		f.checkFn = func(string, string) verdict.Verdict {
+			return verdict.Verdict{Kind: verdict.Blocked, Engine: "tlsrec", Engines: map[string]string{"tlsrec": only, "ciadpi": only}}
+		}
+	})
+	e, _ := entry(t, d, key, "discord.com")
+	d.retest(ctx, key, e)
+	if e, _ := entry(t, d, key, "discord.com"); e.Engine != "tlsrec" {
+		t.Fatalf("no engine opens TLS 1.2, yet the entry moved: %+v", e)
+	}
+
+	f.set(func(f *fakeSys) {
+		f.checkFn = func(string, string) verdict.Verdict {
+			return verdict.Verdict{Kind: verdict.Blocked, Engine: "tlsspoof", Engines: map[string]string{"tlsrec": only, "ciadpi": only, "tlsspoof": "ok"}}
+		}
+	})
+	e, _ = entry(t, d, key, "discord.com")
+	d.retest(ctx, key, e)
+	if e, _ := entry(t, d, key, "discord.com"); e.Engine != "tlsspoof" || e.Source != store.SourceAuto {
+		t.Fatalf("entry after re-test: %+v", e)
+	}
+}
+
+// An entry on the one engine that opens TLS 1.2 stays there when, for one
+// round, its TLS 1.2 probe did not get through either: the engine Check falls
+// back to is no better, and moving would undo the fix until the next round.
+func TestRetestKeepsEngineWhenAllLookTLS13Only(t *testing.T) {
+	d, f := rig(t, Options{})
+	engage(t, d, f)
+	key := "asn:15897"
+	_, _ = d.st.Add(key, store.Entry{Domain: "discord.com", Engine: "tlsspoof", Source: store.SourceAuto})
+	only := "tls1.3 only (tls1.2 timeout)"
+	f.set(func(f *fakeSys) {
+		f.checkFn = func(string, string) verdict.Verdict {
+			return verdict.Verdict{Kind: verdict.Blocked, Engine: "tlsrec", Engines: map[string]string{"tlsrec": only, "ciadpi": only, "tlsspoof": only}}
+		}
+	})
+	e, _ := entry(t, d, key, "discord.com")
+	d.retest(context.Background(), key, e)
+	if e, _ := entry(t, d, key, "discord.com"); e.Engine != "tlsspoof" {
+		t.Fatalf("entry moved to an engine that is no better: %+v", e)
+	}
+}

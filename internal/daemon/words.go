@@ -73,6 +73,7 @@ var wordings = []wording{
 	{re: regexp.MustCompile(`(?s)^engine (\S+)$`), tr: "motor: $1"},
 	{re: regexp.MustCompile(`(?s)^real path works again$`), tr: "doğrudan yol yeniden çalışıyor"},
 	{re: regexp.MustCompile(`(?s)^(\S+) no longer opens it, now (\S+)$`), tr: "$1 artık açmıyor, şimdi $2"},
+	{re: regexp.MustCompile(`(?s)^(\S+) opens it only with TLS 1.3, now (\S+)$`), tr: "$1 yalnızca TLS 1.3 ile açıyor, şimdi $2"},
 	{re: regexp.MustCompile(`(?s)^(\d+) auto entries removed \(all networks: true\)$`), tr: "$1 otomatik kayıt silindi (bütün ağlarda)"},
 	{re: regexp.MustCompile(`(?s)^(\d+) auto entries removed \(all networks: false\)$`), tr: "$1 otomatik kayıt silindi (bu ağda)"},
 	{re: regexp.MustCompile(`(?s)^updated from (\S+)$`), tr: "$1 sürümünden güncellendi"},

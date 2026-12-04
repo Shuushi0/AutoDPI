@@ -2437,14 +2437,24 @@ func (d *Daemon) applyRetest(key string, probed store.Entry, v verdict.Verdict) 
 			if engine == "" {
 				engine = d.eng()[0].Name
 			}
-			switched := !strings.HasPrefix(v.Engines[engine], "ok") // its engine stopped working: move to one that does
+			// Its engine stopped working: move to the one Check picked. One that
+			// still opens the TLS 1.3 handshake moves only to an engine that opened
+			// TLS 1.2 as well (verdict.Check): when every engine looked TLS 1.3
+			// only this round (a TLS 1.2 probe timing out once), Check's pick is
+			// no better, and moving would only swap engines back and forth.
+			was := v.Engines[engine]
+			switched := !strings.HasPrefix(was, "ok") && v.Engine != engine &&
+				(!strings.HasPrefix(was, "tls1.3 only") || strings.HasPrefix(v.Engines[v.Engine], "ok"))
 			cur.OK, cur.Checked = 0, now
 			if cur.Engine == "" || switched {
 				cur.Engine = v.Engine
 			}
-			if switched {
+			switch {
+			case switched && strings.HasPrefix(was, "tls1.3 only"):
+				note = func() { d.note("engine", probed.Domain, engine+" opens it only with TLS 1.3, now "+v.Engine) }
+			case switched:
 				note = func() { d.note("engine", probed.Domain, engine+" no longer opens it, now "+v.Engine) }
-			} else {
+			default:
 				note = func() { d.logOnly("confirmed", probed.Domain, "engine "+engine) }
 			}
 		default:
