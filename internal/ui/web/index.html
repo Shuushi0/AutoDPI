@@ -51,6 +51,9 @@
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2.5 4 5.8v5.6c0 4.9 3.3 8.6 8 10.1 4.7-1.5 8-5.2 8-10.1V5.8L12 2.5Z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-9.3-9.2C1.4 8 3.4 4.5 7 4.5c2.1 0 3.6 1.1 5 2.9 1.4-1.8 2.9-2.9 5-2.9 3.6 0 5.6 3.5 4.3 6.8-1.8 4.6-9.3 9.2-9.3 9.2Z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M15.5 8.5V6.7a2.2 2.2 0 0 0-2.2-2.2H6.7a2.2 2.2 0 0 0-2.2 2.2v6.6a2.2 2.2 0 0 0 2.2 2.2h1.8" fill="none" stroke="currentColor" stroke-width="1.9"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 <header class="top">
@@ -65,6 +68,7 @@
       <a href="#settings" data-tab="settings">[[Ayarlar|Settings]]</a>
       <a href="#maint" data-tab="maint">[[Bakım|Maintenance]]</a>
       <a href="#log" data-tab="log">[[Günlük|Log]] <span id="n-log" class="n" hidden></span></a>
+      <a href="#coffee" data-tab="coffee">[[Kahve ısmarla|Buy me a coffee]]</a>
     </nav>
     <div class="tright">
       <span id="updated" class="upd" title="[[Son güncelleme; sayfa 5 saniyede bir yenilenir|Last update; the page refreshes every 5 seconds]]"></span>
@@ -328,7 +332,7 @@
       <ul id="doctorrows" class="rows drows"></ul>
     </article>
     <article class="card danger">
-      <div class="card-h"><span class="ico red"><svg><use href="#i-warn"/></svg></span><h3>[[Sıfırlama|Reset]]</h3><span class="aside">[[elle eklediklerin kalır|your manual entries stay]]</span></div>
+      <div class="card-h"><span class="ico red"><svg><use href="#i-warn"/></svg></span><h3>[[Sıfırlama|Reset]]</h3><span class="aside">[[elle ekledikleriniz kalır|your manual entries stay]]</span></div>
       <ul id="maint-reset" class="mlist"></ul>
     </article>
   </div>
@@ -343,6 +347,25 @@
     <div id="log" class="loglist"></div>
   </article>
 </section>
+
+<!-- coffee -->
+<section class="view" data-view="coffee" aria-labelledby="h-coffee" hidden>
+  <div class="vh"><h2 id="h-coffee">[[Kahve ısmarla|Buy me a coffee]]</h2></div>
+  <article class="card s6">
+    <div class="card-h"><span class="ico red"><svg><use href="#i-heart"/></svg></span><h3>GitHub Sponsors</h3></div>
+    <p class="coffee-lead">[[AutoDPI ücretsiz ve öyle kalacak. İşinize yaradıysa ve sürmesine katkı vermek isterseniz bir kahve ısmarlayabilirsiniz.|AutoDPI is free and stays free. If it is useful to you and you want to help keep it going, you can buy me a coffee.]]</p>
+    <a class="btn primary" href="{{SPONSORS}}" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#i-heart"/></svg>[[GitHub Sponsors'ta destek ol|Sponsor on GitHub]]</a>
+  </article>
+  <article class="card s6">
+    <div class="card-h"><span class="ico orange"><svg><use href="#i-coin"/></svg></span><h3>[[Kripto|Crypto]]</h3></div>
+    <ul class="mlist">
+      <li data-addr="{{BTC}}"><span class="qrbox">{{BTC_QR}}</span><div class="t"><b>Bitcoin (BTC)</b><small>[[Bitcoin ağı|Bitcoin network]]</small><code class="addr">{{BTC}}</code></div><button type="button" class="btn sm" data-copy aria-label="[[Bitcoin adresini kopyala|Copy the Bitcoin address]]"><svg aria-hidden="true"><use href="#i-copy"/></svg>[[Kopyala|Copy]]</button></li>
+      <li data-addr="{{USDT}}"><span class="qrbox">{{USDT_QR}}</span><div class="t"><b>Tether (USDT)</b><small>[[Yalnızca TRON (TRC-20) ağı|TRON (TRC-20) network only]]</small><code class="addr">{{USDT}}</code></div><button type="button" class="btn sm" data-copy aria-label="[[USDT adresini kopyala|Copy the USDT address]]"><svg aria-hidden="true"><use href="#i-copy"/></svg>[[Kopyala|Copy]]</button></li>
+    </ul>
+    <div class="card-f">[[Başka bir ağdan gönderilen para kaybolur.|Coins sent over another network are lost.]]</div>
+  </article>
+</section>
+
 </main>
 
 <div id="msg" class="toast" role="alert" hidden>

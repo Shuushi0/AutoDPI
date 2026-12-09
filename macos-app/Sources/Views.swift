@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 enum PopTab: String, CaseIterable, Identifiable {
-    case log, list
+    case log, list, coffee
     var id: String { rawValue }
 }
 
@@ -70,6 +70,8 @@ struct KindStyle {
     // @State is a macro in the current SDK and the macro plugin (SwiftUIMacros)
     // only ships with Xcode, so the property wrapper is spelled out by hand.
     private let tabState: State<PopTab>
+    /// The tab to go back to when the coffee pane closes.
+    private let lastTabState = State(initialValue: PopTab.log)
     private let queryState = State(initialValue: "")
     private var tab: PopTab {
         get { tabState.wrappedValue }
@@ -99,9 +101,13 @@ struct KindStyle {
                 if let end = store.trialEnd { TrialCard(store: store, end: end) }
                 NetworkCard(status: store.status)
                 StatsRow(status: store.status)
-                Picker("", selection: tabState.projectedValue) {
-                    Text(loc("Son olaylar", "Recent events")).tag(PopTab.log)
-                    Text(loc("Öğrenilen liste", "Learned list")).tag(PopTab.list)
+                // The coffee pane (the footer's cup) shows where the tabs'
+                // panes do, with neither tab picked.
+                Picker("", selection: Binding<PopTab?>(
+                    get: { tab == .coffee ? nil : tab },
+                    set: { if let t = $0 { tab = t } })) {
+                    Text(loc("Son olaylar", "Recent events")).tag(PopTab?.some(.log))
+                    Text(loc("Öğrenilen liste", "Learned list")).tag(PopTab?.some(.list))
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -110,6 +116,7 @@ struct KindStyle {
                     switch tab {
                     case .log: LogList(entries: store.log)
                     case .list: LearnedList(list: store.currentList, query: queryState.projectedValue)
+                    case .coffee: CoffeePane()
                     }
                 }
                 .frame(height: 214)
@@ -127,7 +134,14 @@ struct KindStyle {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            FooterView(store: store, settings: settings)
+            FooterView(store: store, settings: settings, coffeeOn: tab == .coffee) {
+                if tab == .coffee {
+                    tab = lastTabState.wrappedValue
+                } else {
+                    lastTabState.wrappedValue = tab
+                    tab = .coffee
+                }
+            }
         }
         .padding(14)
         .frame(width: 372)
@@ -301,6 +315,7 @@ struct NetworkCard: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .textCase(.uppercase)
+                        .environment(\.locale, L10n.locale) // Turkish İ on a Mac in another language
                     Text(networkTitle(n))
                         .font(.system(size: 12.5, weight: .medium))
                         .lineLimit(2)
@@ -786,6 +801,8 @@ struct EmptyHint: View {
 struct FooterView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var settings: SettingsLauncher
+    var coffeeOn = false
+    var toggleCoffee: () -> Void = {}
 
     var body: some View {
         HStack(spacing: 8) {
@@ -808,6 +825,22 @@ struct FooterView: View {
             .help(store.serviceInstalled || store.status != nil
                   ? loc("Ayrıntılı ayarlar tarayıcıda açılır", "Detailed settings open in the browser")
                   : loc("Önce AutoDPI'ı kurun", "Install AutoDPI first"))
+
+            // Its pane is drawn only while the service answers.
+            if store.connectionError?.isUnreachable != true {
+                Button(action: toggleCoffee) {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.pink)
+                        .frame(width: 34, height: 30)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(coffeeOn ? Color.pink.opacity(0.16) : Color.primary.opacity(0.08)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(loc("Kahve ısmarla: GitHub Sponsors ve kripto", "Buy me a coffee: GitHub Sponsors and crypto"))
+                .accessibilityLabel(loc("Kahve ısmarla", "Buy me a coffee"))
+            }
 
             Menu {
                 // With no service answering (not installed, after a trial,

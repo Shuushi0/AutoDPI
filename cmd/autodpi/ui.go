@@ -32,7 +32,7 @@ func runUI(args []string) {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	noOpen := fs.Bool("no-open", false, i18n.T("tarayıcıyı açma, yalnızca adresi yazdır", "do not open the browser, print the address only"))
 	withService := fs.Bool("with-service", false, i18n.T("servis durunca bu da kapansın (deneme çalıştırması için)", "stop when the service stops (for a trial run)"))
-	idle := fs.Duration("idle", 0, i18n.T("bunu başlatan program kapandıktan sonra sayfa bu kadar süre hiçbir şey istemezse kapan (0: hiç)", "once the program that started this has gone, stop when the page has asked for nothing this long (0: never)"))
+	idle := fs.Duration("idle", 0, i18n.T("açık sekme kalmayınca kapan; hiçbir sekme bağlanmazsa bu kadar süre sonra (0: hiç)", "stop once no tab is open; if no tab connects, after this long (0: never)"))
 	parseFlags(fs, args)
 
 	p := paths.Default()
@@ -98,20 +98,31 @@ func runUI(args []string) {
 	// to is gone. Nothing more is printed then, but a write must not kill it.
 	signal.Ignore(syscall.SIGPIPE)
 	if *idle > 0 {
-		// Only once the app that started the page has gone (the icon hidden,
-		// or gone again after an error): while it runs the page lives as
-		// long as it does, even in a tab that has not asked for anything for
-		// an hour (a hidden tab does not poll).
-		parent := os.Getppid()
+		// An open tab holds a request open (ui.Server.hold), hidden or not:
+		// once the last one is closed the page stops in a few seconds (time
+		// for a reload). Until a tab has held it (the browser still
+		// opening), the whole of --idle without a request.
 		go func() {
-			t := time.NewTicker(min(*idle/4, time.Minute))
+			t := time.NewTicker(min(*idle/4, 5*time.Second))
 			defer t.Stop()
+			last := time.Now().Round(0) // the wall clock: the other one stands still in sleep
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-t.C:
-					if os.Getppid() != parent && srv.IdleFor() > *idle {
+					// Just awake: a tab whose request did not survive the sleep
+					// gets the time to ask again.
+					now := time.Now().Round(0)
+					if now.Sub(last) > 10*time.Second {
+						srv.Touch()
+					}
+					last = now
+					limit := *idle
+					if srv.Held() {
+						limit = min(limit, 15*time.Second)
+					}
+					if srv.IdleFor() > limit {
 						stop()
 						return
 					}

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.3 RC — 2026-12-10
+
+- AutoDPI is free and stays free. If you want to support it, there is now a cup button at the bottom of
+  the AutoDPI window, between **Open Settings** and the power button, and a **Buy me a coffee** tab on the
+  settings page. It links to GitHub Sponsors. Bitcoin and USDT (TRON) are listed there too and will get
+  their addresses in an update soon.
+- The settings page no longer stays running in the background after you close its tab: it stops a few
+  seconds later, and **Open Settings** starts it again. A tab you leave open in the background stays
+  connected as long as the browser keeps it.
+- macOS: after AutoDPI was updated, **Open Settings** could still bring up the settings page of the old
+  version. It now opens the new one.
+- macOS: pressing **Open Settings** twice in a row no longer opens the page twice.
+- Windows: while the service is off, the power button's first item and the icon's menu now say **Quit
+  AutoDPI** and close it. Before, the window only answered that the service could not be shut down. Opened
+  from inside the zip, the power button no longer opens an empty menu.
+- Windows: settings can be saved during **Try for 5 minutes**. Saving said that autodpi.exe was not found.
+- Pressing **Save** twice on the settings page no longer asks for your password twice.
+- Windows: the settings page no longer shows the **DNS takeover** switch, which did nothing there.
+- The settings page used to say to attach the support report to a problem report. It names the sites you
+  opened and GitHub issues are public, so it now says to send it only to the person helping you.
+- AutoDPI does less while it sits in the background. The macOS menu bar icon is no longer redrawn every
+  few seconds when nothing has changed, and the service wakes up far less often. Pause and Resume also
+  take effect sooner.
+
 ## 0.2.2 — 2026-12-04
 
 - Some programs connect with the older kind of secure connection (TLS 1.2): the Discord app's updater on

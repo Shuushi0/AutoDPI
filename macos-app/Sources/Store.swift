@@ -198,6 +198,7 @@ final class AppStore: ObservableObject {
         switch result {
         case .success(let (st, lg, ls)):
             UpdateFollower.follow(st)
+            SettingsLauncher.shared.closeIfOutdated()
             noteTrial(st)
             if braked { braked = false } // running again: the brake is history
             leaveIfFixed(st)
@@ -502,13 +503,15 @@ final class AppStore: ObservableObject {
     /// Follows the trial's clock from each status: set while one runs, and
     /// "over" once the service is gone after one that was nearly done.
     func noteTrial(_ s: DaemonStatus?) {
+        // Assigned only on a change: each assignment of a published value
+        // redraws the menu bar icon and the closed popover.
         if let s, s.trialLeft > 0 {
             trialEnd = Date().addingTimeInterval(TimeInterval(s.trialLeft))
-            trialOver = false
+            if trialOver { trialOver = false }
         } else if s == nil, let end = trialEnd {
             trialOver = end.timeIntervalSinceNow < 20
             trialEnd = nil
-        } else if s != nil {
+        } else if s != nil, trialEnd != nil {
             trialEnd = nil
         }
     }

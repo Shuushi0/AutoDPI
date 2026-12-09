@@ -85,7 +85,8 @@ func RunElevated(exe, args string, wait bool) (uint32, error) {
 
 // adminExe is the autodpi.exe that does the elevated part: the installed one,
 // or the running binary when that is autodpi.exe itself (a run from the
-// extracted folder before installing).
+// extracted folder before installing), or the one beside it (a trial, where
+// the settings page is served by AutoDPI Setup.exe).
 func adminExe() (string, error) {
 	if p := paths.Default().Installed; p != "" {
 		if _, err := os.Stat(p); err == nil {
@@ -95,6 +96,12 @@ func adminExe() (string, error) {
 	self, err := os.Executable()
 	if err == nil && strings.EqualFold(filepath.Base(self), "autodpi.exe") {
 		return self, nil
+	}
+	if err == nil {
+		p := filepath.Join(filepath.Dir(self), "autodpi.exe")
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
 	}
 	return "", errors.New(i18n.T("autodpi.exe bulunamadı (servis kurulu değil)", "autodpi.exe not found (the service is not installed)"))
 }

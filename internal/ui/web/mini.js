@@ -95,6 +95,22 @@ function setState(cls, title, glyph) {
   setGlyph("badgeglyph", glyph);
 }
 
+// quitOnly: no service answers, so there is none to shut down, and the power
+// menu's first item only closes AutoDPI (the Windows app; as on macOS).
+let quitOnly = false;
+function nameShutdown() {
+  const b = pop.querySelector('[data-act="shutdown"]');
+  const hasIcon = tray.includes("quit"); // a plain `autodpi ui` has no icon to close
+  b.textContent = !hasIcon ? T("Servisi kapat", "Shut down the service")
+    : quitOnly ? T("AutoDPI'dan çık", "Quit AutoDPI") : T("Servisi kapat ve çık", "Shut down the service and quit");
+  // Nothing to shut down before the install; a trial's service can be.
+  b.hidden = quitOnly && !(hasIcon || (setup && setup.installed));
+  b.disabled = !!working; // not in the middle of an install, as on macOS
+  // Its name is all a screen reader says of it: what is in the menu now.
+  $("power").title = !hasIcon ? T("Servisi kapat", "Shut the service down")
+    : T("Güç menüsü: ", "Power menu: ") + [...pop.querySelectorAll("button:not([hidden])")].map((x) => x.textContent.replace("…", "")).join(", ");
+}
+
 async function loadStatus() {
   let s;
   try {
@@ -116,6 +132,8 @@ async function loadStatus() {
     // The Windows window sets AutoDPI up itself: a service that is not
     // installed gets an Install button, not a line to type somewhere.
     await loadSetup();
+    quitOnly = e.kind !== "busy";
+    nameShutdown();
     // While a setup action runs the view stays: the service is half there
     // for a moment during an install, and "Start the service" must not show.
     // Only an install or a trial: during a removal or the emergency brake
@@ -169,7 +187,9 @@ async function loadStatus() {
       $("downerr").textContent = T("AutoDPI durduruldu ve ağ ayarlarınız (DNS) eski hâline getirildi.", "AutoDPI was stopped and your network settings (DNS) were put back.")
         + ($("startsvc").hidden ? "" : T(" Yeniden açmak için Servisi başlat'a basın.", " Press Start the service to switch it back on."));
     }
+    if (qrFrom) showQR(null, false); // or Esc would close a code nobody sees
     $("body").hidden = true;
+    $("coffee").hidden = true; // its pane is in there
     $("updated").textContent = "";
     renderUpdate(null);
     renderExtras("");
@@ -177,6 +197,7 @@ async function loadStatus() {
   }
   $("down").hidden = true;
   $("body").hidden = false;
+  $("coffee").hidden = false;
   $("settings").classList.add("primary");
   trialStarting = 0;
   if (braked || (setup && setup.done === "brake")) {
@@ -225,7 +246,8 @@ async function loadStatus() {
   $("updated").title = T("Son güncelleme ", "Last update ") + clock.format(new Date());
   renderUpdate(s.update);
   conflictAtOpen = ""; // the service answers: it says itself whether one runs
-  pop.querySelector('[data-act="shutdown"]').hidden = false; // a trial's service can be shut down early too
+  quitOnly = false;
+  nameShutdown(); // a trial's service can be shut down early too
   renderExtras(s.conflict || "");
   return true;
 }
@@ -439,7 +461,13 @@ function renderList() {
   }
 }
 
+// The coffee button (footer) shows its pane where the two tabs' are, with
+// neither tab picked; a tab, or the button again, goes back.
+let lastTab = "log";
 function showTab(t) {
+  if (t !== "coffee") lastTab = t;
+  $("coffee").setAttribute("aria-pressed", String(t === "coffee"));
+  if (t !== "coffee") showQR(null, false);
   for (const b of document.querySelectorAll(".m-seg [data-tab]")) {
     const on = b.dataset.tab === t;
     b.classList.toggle("on", on);
@@ -447,6 +475,7 @@ function showTab(t) {
   }
   $("pane-log").hidden = t !== "log";
   $("pane-list").hidden = t !== "list";
+  $("pane-coffee").hidden = t !== "coffee";
 }
 for (const b of document.querySelectorAll(".m-seg [data-tab]")) b.onclick = () => showTab(b.dataset.tab);
 $("lsearch").oninput = (ev) => { query = ev.target.value; renderList(); };
@@ -490,12 +519,9 @@ async function loadSetup() {
   for (const b of pop.querySelectorAll("[data-setup]")) {
     b.hidden = !canSetup(b.dataset.act) || (b.hasAttribute("data-installed") && !setup.installed);
   }
-  // Before the install there is no service to shut down (a trial's is:
-  // loadStatus shows the item while one answers), and no icon to hide.
-  if (setup) {
-    pop.querySelector('[data-act="shutdown"]').hidden = !setup.installed;
-    pop.querySelector('[data-act="hide"]').hidden = !tray.includes("hide") || !setup.installed;
-  }
+  // Before the install there is no icon to hide.
+  if (setup) pop.querySelector('[data-act="hide"]').hidden = !tray.includes("hide") || !setup.installed;
+  nameShutdown();
 }
 
 const SETUP = {
@@ -520,6 +546,7 @@ async function setupAct(a) {
   }
   working = s.busy;
   workingAct = a;
+  nameShutdown();
   if (a === "install" || a === "trial" || a === "trial-install") trialOver = braked = false;
   if (a === "trial-stop" || a === "trial-install") { trialEnd = 0; renderTrial(); } // ended on purpose: no "the trial is over" note
   msg(s.busy);
@@ -559,6 +586,36 @@ $("toggle").onclick = async () => {
   busy = false;
   refresh();
 };
+$("coffee").onclick = () => showTab($("coffee").getAttribute("aria-pressed") === "true" ? lastTab : "coffee");
+let qrFrom = null; // the row whose code is shown
+// showQR shows a row's QR code big in the pane (null: the rows again, with
+// the focus back on the row's button unless the pane itself is going).
+function showQR(li, refocus = true) {
+  const was = $("pane-coffee").classList.toggle("qr", !!li) ? null : qrFrom;
+  $("qrview").hidden = !li;
+  $("body").classList.remove("qrroom");
+  qrFrom = li;
+  if (was && refocus) was.querySelector("[data-qr]").focus();
+  if (!li) return;
+  $("qrimg").replaceChildren(li.querySelector("template").content.cloneNode(true));
+  $("qrname").textContent = li.dataset.name;
+  $("qraddr").textContent = li.dataset.addr;
+  fitQR();
+  $("qrback").focus();
+}
+// fitQR makes room when the code does not fit, also when a card comes up
+// above it later. Only ever on: off again would not fit again.
+function fitQR() {
+  if (qrFrom && $("pane-coffee").clientHeight < $("qrview").offsetHeight) $("body").classList.add("qrroom");
+}
+new ResizeObserver(fitQR).observe($("pane-coffee"));
+for (const b of document.querySelectorAll("#pane-coffee [data-qr]")) b.onclick = () => showQR(b.closest("li"));
+$("qrback").onclick = () => showQR(null);
+$("sponsor").onclick = () => {
+  if (tray.includes("sponsor")) trayAct("sponsor");
+  else window.open($("sponsor").dataset.url, "_blank", "noopener");
+};
+setupCoins();
 $("settings").onclick = () => {
   if (tray.includes("panel")) trayAct("panel");
   else window.open("/?t=" + encodeURIComponent(TOKEN), "_blank", "noopener");
@@ -619,9 +676,10 @@ const yes = (text, label, danger) => ask(text, [{ label, value: true, primary: !
 
 const pop = $("powermenu");
 function menu(open) {
+  if (open && !pop.querySelector("button:not([hidden])")) return; // nothing to offer
   pop.hidden = !open;
   $("power").setAttribute("aria-expanded", String(open));
-  if (open) pop.querySelector("button:not([hidden])").focus();
+  if (open) pop.querySelector("button:not([hidden]):not(:disabled)")?.focus();
 }
 $("power").onclick = (e) => { e.stopPropagation(); menu(pop.hidden); };
 document.addEventListener("click", () => menu(false));
@@ -629,6 +687,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (askDone) askDone(null);
     else if (!pop.hidden) menu(false);
+    else if (qrFrom) showQR(null);
     else if (tray.includes("close")) trayAct("close");
   }
 });
@@ -653,6 +712,7 @@ pop.onclick = async (e) => {
     if (how) setupAct(how);
     return;
   }
+  if (a === "shutdown" && quitOnly && tray.includes("quit")) { trayAct("quit"); return; }
   if (a === "shutdown") {
     if (!(await yes(T("Servis kapatılsın mı? Yeniden başlatılana kadar engelli siteler açılmaz.",
       "Shut the service down? Blocked sites do not open until it is started again."), T("Servisi kapat", "Shut it down"), true))) return;
@@ -691,11 +751,7 @@ pop.onclick = async (e) => {
   // No button to install with (a plain `autodpi ui` page): say where the
   // button is, not what to type.
   $("installtext").textContent = WIN ? T("Kurmak için indirdiğiniz klasördeki \"AutoDPI Setup\" programını açın (klasörün tamamı çıkarılmış olmalı).", "To install, open \"AutoDPI Setup\" in the folder you downloaded (the whole folder must be extracted).") : T("Kurmak için AutoDPI uygulamasını açıp Kur'a basın.", "To install, open the AutoDPI app and press Install.");
-  // A plain `autodpi ui` has no icon to close: only the service goes down.
-  const hasIcon = tray.includes("quit");
-  // Its name is all a screen reader says of it: every item, not the first two.
-  $("power").title = hasIcon ? T("Güç menüsü: servisi kapat, simgeyi gizle, destek raporu, acil fren, kaldırma", "Power menu: shut down, hide the icon, support report, emergency brake, remove") : T("Servisi kapat", "Shut the service down");
-  if (!hasIcon) pop.querySelector('[data-act="shutdown"]').textContent = T("Servisi kapat", "Shut down the service");
+  nameShutdown();
   refresh();
   setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 3000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });

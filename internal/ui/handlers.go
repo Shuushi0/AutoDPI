@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -309,7 +310,10 @@ func offered(c config.Config) []string {
 
 func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 	c, err := config.Load(s.ConfigPath)
-	out := map[string]any{"path": s.ConfigPath, "report": s.Report != nil, "doctor": s.Doctor != nil, "lab": s.Lab != nil, "conflict": s.Conflict != nil, "proxy": s.Proxy != nil}
+	out := map[string]any{"path": s.ConfigPath, "report": s.Report != nil, "doctor": s.Doctor != nil, "lab": s.Lab != nil, "conflict": s.Conflict != nil, "proxy": s.Proxy != nil,
+		// Windows has no use for the switch: sing-box takes DNS over there
+		// whatever the setting says (internal/sysdns).
+		"dns_takeover": runtime.GOOS != "windows"}
 	if s.MenuBar != nil {
 		out["menubar"] = s.MenuBar()
 	}

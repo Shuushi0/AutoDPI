@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Shuushi0/AutoDPI/internal/donate"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/sysx"
@@ -81,6 +82,8 @@ type Server struct {
 	saveMu sync.Mutex // serialises config saves
 
 	lastUse atomic.Int64 // when the page last asked for anything (unix nanoseconds)
+	busy    atomic.Int32 // requests being answered now
+	held    atomic.Bool  // a tab has held /api/hold open: a closed tab can be told from a slow one
 
 	// hosts are the accepted Host header values (set by Listen or by tests).
 	hosts map[string]bool
@@ -120,17 +123,45 @@ func (s *Server) Listen() (net.Listener, string, error) {
 }
 
 // IdleFor is how long the page has asked for nothing (an open page asks
-// every few seconds while it is in view).
+// every few seconds while it is in view). A request still being answered
+// (a save waiting for the administrator prompt, say) is use.
 func (s *Server) IdleFor() time.Duration {
+	if s.busy.Load() > 0 {
+		return 0
+	}
 	return time.Since(time.Unix(0, s.lastUse.Load()))
 }
+
+// Touch counts as use: the computer slept, and no tab could ask meanwhile.
+func (s *Server) Touch() { s.lastUse.Store(time.Now().UnixNano()) }
+
+// hold is the request an open tab keeps open (app.js): it ends when the tab
+// is closed, and the page stops soon after (cmd/autodpi/ui.go). A hidden tab
+// keeps it, so it is still connected when it is looked at again.
+func (s *Server) hold(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{}) // the server's limits are for ordinary requests
+	_ = rc.SetWriteDeadline(time.Time{})
+	s.held.Store(true)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+	<-r.Context().Done()
+}
+
+// Held tells whether a tab has ever held the page (see hold).
+func (s *Server) Held() bool { return s.held.Load() }
 
 // Serve runs the HTTP server on ln until it is closed.
 func (s *Server) Serve(ln net.Listener) error {
 	s.lastUse.Store(time.Now().UnixNano())
 	h := s.Handler()
 	used := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.lastUse.Store(time.Now().UnixNano())
+		s.busy.Add(1)
+		defer func() {
+			s.lastUse.Store(time.Now().UnixNano())
+			s.busy.Add(-1)
+		}()
 		h.ServeHTTP(w, r)
 	})
 	srv := &http.Server{Handler: used, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Minute} // a save waits for the administrator prompt, which has no limit of its own: cut off earlier, a save that went through showed as "not saved"
@@ -150,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /mini.js", s.asset("mini.js", "text/javascript; charset=utf-8"))
 	mux.HandleFunc("GET /style.css", s.asset("style.css", "text/css; charset=utf-8"))
 	mux.HandleFunc("GET /mini.css", s.asset("mini.css", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /api/hold", s.hold)
 	mux.HandleFunc("GET /api/tray", s.trayActions)
 	mux.HandleFunc("POST /api/tray/{action}", s.trayAction)
 	mux.HandleFunc("GET /api/status", s.passthrough(ipc.Request{Cmd: "status"}, 10*time.Second))
@@ -233,7 +265,12 @@ func (s *Server) page(name string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		page := strings.NewReplacer("{{TOKEN}}", s.Token, "{{LANG}}", i18n.Lang()).Replace(string(b))
+		// The QR codes are drawn ahead by scripts/gen-donate-qr.sh.
+		btcQR, _ := fs.ReadFile(s.web, "qr-btc.svg")
+		usdtQR, _ := fs.ReadFile(s.web, "qr-usdt.svg")
+		page := strings.NewReplacer("{{TOKEN}}", s.Token, "{{LANG}}", i18n.Lang(),
+			"{{SPONSORS}}", donate.SponsorsURL, "{{BTC}}", donate.BTC, "{{USDT}}", donate.USDT,
+			"{{BTC_QR}}", string(btcQR), "{{USDT_QR}}", string(usdtQR)).Replace(string(b))
 		_, _ = w.Write([]byte(localize(page, i18n.Turkish())))
 	}
 }

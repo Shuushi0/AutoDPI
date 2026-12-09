@@ -24,6 +24,7 @@ import (
 	"fyne.io/systray"
 	"golang.org/x/sys/windows"
 
+	"github.com/Shuushi0/AutoDPI/internal/donate"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
@@ -232,8 +233,9 @@ type app struct {
 	problem   atomic.Bool  // started by the service for an error (--problem): leaves once it is over
 	winClass  atomic.Value // string: the class of the window this copy opened last (popupClass, setupClass)
 
-	mu    sync.Mutex
-	state string // daemon state, "unreachable", or "" before the first look
+	mu        sync.Mutex
+	state     string // daemon state, "unreachable", or "" before the first look
+	installed bool   // a service is there, as last drawn
 
 	mOpen, mToggle, mStart, mPanel, mShutdown *systray.MenuItem
 }
@@ -251,12 +253,18 @@ func newApp() (*app, error) {
 		return ipc.Call(p.Sock, req, out, to)
 	}, ui.SaveFile)
 	srv.Tray = map[string]func() error{
-		"panel":         func() error { a.closePopup(); openURL(a.panelURL); return nil },
-		"close":         func() error { a.closePopup(); return nil },
-		"hide":          func() error { a.hideIcon(); return nil },
-		"quit":          func() error { a.quit(); return nil },
+		"panel": func() error { a.closePopup(); openURL(a.panelURL); return nil },
+		"close": func() error { a.closePopup(); return nil },
+		"hide":  func() error { a.hideIcon(); return nil },
+		"quit": func() error {
+			if a.busy.Load() == 0 { // not in the middle of an install
+				a.quit()
+			}
+			return nil
+		},
 		"start-service": a.startService,
 		"notes":         a.openNotes,
+		"sponsor":       func() error { a.closePopup(); openURL(donate.SponsorsURL); return nil },
 		// Setup, from the window (setup_windows.go).
 		"install":         a.remember("install", a.install),
 		"uninstall":       a.remember("uninstall", func() error { return a.uninstall(false) }),
@@ -361,7 +369,19 @@ func (a *app) retitle() {
 	}
 	set(a.mStart, i18n.T("Servisi başlat", "Start the service"), i18n.T("Sistem servisini başlatır (yönetici izni sorulur)", "Starts the system service (asks for administrator permission)"))
 	set(a.mPanel, i18n.T("Ayarlar (tarayıcıda)", "Settings (in the browser)"), i18n.T("Ayrıntılı ayarlar ve liste tarayıcıda açılır", "Detailed settings and the list open in the browser"))
-	set(a.mShutdown, i18n.T("Servisi kapat ve çık", "Shut down the service and quit"), i18n.T("Servisi durdurur ve simgeyi kapatır", "Stops the service and closes the icon"))
+	if a.quitOnly() {
+		set(a.mShutdown, i18n.T("AutoDPI'dan çık", "Quit AutoDPI"), i18n.T("Simgeyi kapatır", "Closes the icon"))
+	} else {
+		set(a.mShutdown, i18n.T("Servisi kapat ve çık", "Shut down the service and quit"), i18n.T("Servisi durdurur ve simgeyi kapatır", "Stops the service and closes the icon"))
+	}
+}
+
+// quitOnly: no service answers, so there is none to shut down, and the last
+// menu item only closes the icon (the window's power menu does the same).
+func (a *app) quitOnly() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state == "unreachable" || a.state == "denied"
 }
 
 func (a *app) onExit() { a.closePopup() }
@@ -387,6 +407,12 @@ func (a *app) menuLoop() {
 		case <-a.mPanel.ClickedCh:
 			openURL(a.panelURL)
 		case <-a.mShutdown.ClickedCh:
+			if a.quitOnly() {
+				if a.busy.Load() == 0 { // not in the middle of an install
+					a.quit()
+				}
+				continue
+			}
 			if err := ipc.Call(a.sock, ipc.Request{Cmd: "maint", Action: "shutdown"}, nil, 20*time.Second); err != nil {
 				confirm("AutoDPI", i18n.T("Servis kapatılamadı: ", "The service did not shut down: ")+err.Error())
 				continue
@@ -432,9 +458,12 @@ func (a *app) refresh() {
 	case ipc.Kind(err) == ipc.KindDenied:
 		state = "denied"
 	}
+	// Before the install there is no service to start: say so, and offer
+	// nothing that cannot work.
+	installed := state != "unreachable" || service.Describe() != ""
 	a.mu.Lock()
-	changed := state != a.state
-	a.state = state
+	changed := state != a.state || installed != a.installed
+	a.state, a.installed = state, installed
 	a.mu.Unlock()
 	// The language may have been changed in the settings meanwhile.
 	i18n.Reload()
@@ -459,9 +488,6 @@ func (a *app) refresh() {
 		a.followUpdate(st)
 	}
 
-	// Before the install there is no service to start: say so, and offer
-	// nothing that cannot work.
-	installed := state != "unreachable" || service.Describe() != ""
 	tip := "AutoDPI: " + stateTitle(state)
 	if !installed {
 		tip = "AutoDPI: " + i18n.T("Kurulu değil", "Not installed")
@@ -476,10 +502,15 @@ func (a *app) refresh() {
 	if !changed {
 		return
 	}
+	a.retitle()
 	if !answered {
 		systray.SetIcon(trayIcon("unreachable"))
 		a.mToggle.Hide()
-		a.mShutdown.Disable()
+		if a.quitOnly() {
+			a.mShutdown.Enable()
+		} else { // busy: it runs, but does not take the request now
+			a.mShutdown.Disable()
+		}
 		if state == "unreachable" && installed {
 			a.mStart.Show() // only where starting it can help
 		} else {

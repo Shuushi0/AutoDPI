@@ -70,15 +70,15 @@ turns the setting off; left as it is, no site opens with or without AutoDPI.
   away on the settings page, under Options. There it can also write the state beside the icon
   ("Active", "Paused"). A click opens a popover with the state and a pause button, the current network,
   counters (list, direct, fallback engine), the recent events and the learned list with a search field.
-  "Open Settings" opens the settings page; the power button shuts the service down and quits (it starts
-  again with the computer; when no service runs it only quits), hides the icon while AutoDPI keeps
+  "Open Settings" opens the settings page; the cup shows how to support AutoDPI; the power button shuts
+  the service down and quits (it starts again with the computer; when no service runs it only quits), hides the icon while AutoDPI keeps
   running, writes a support report, runs the emergency brake or removes AutoDPI. When the service is
   stopped the popover offers to start it, and when it is not installed, to install it (administrator
   password).
 - **Windows tray app**: the same shield in the notification area, in color. A click opens a small window
   with the same content as the macOS popover and the same power button. A right-click offers to open
   AutoDPI, pause and resume, the settings page, starting the service (when it is stopped) and shutting it
-  down. It starts at every sign-in.
+  down (when it is stopped, quitting AutoDPI). It starts at every sign-in.
 - **Hiding the icon** (the power button → **Hide the icon, keep running**): the service runs on without
   it, and opening AutoDPI again (Applications, or the Start menu) brings it back. Tick "Bring it back at
   the next login" ("…at the next sign-in" on Windows) in the same question to have it gone only until
@@ -92,17 +92,19 @@ turns the setting off; left as it is, no site opens with or without AutoDPI.
     sorting; add a site by hand or remove one. **Check a site** looks at one site now and says in plain
     words whether it is blocked here and which engine opens it, and can measure in detail which
     technique gets through. **Did not open** lists the sites AutoDPI tried and could not open.
-  - *Settings*: engine order, decoy SNI, language, re-test interval, hedge delay, DNS takeover and QUIC
-    blocking, all engines on silent blocks, local domains, sites to leave alone, the DNS servers and how
+  - *Settings*: engine order, decoy SNI, language, re-test interval, hedge delay, QUIC blocking,
+    all engines on silent blocks, local domains, sites to leave alone, the DNS servers and how
     often to look for updates. Saving asks for administrator permission; when a setting needs it the
-    service restarts by itself, the language and the update check apply at once. On macOS also the menu
-    bar icon in color and the state written beside it, which apply at once.
+    service restarts by itself, the language and the update check apply at once. On macOS also DNS
+    takeover, and the menu bar icon in color and the state written beside it; the last two
+    apply at once.
   - *Maintenance*: refresh the capture, flush DNS, re-test the list, reset open names, restart the
     service, run the checks, create a support report, try the states (the icon, the window and the page
     show the one you pick for 20 seconds), clear the logs, reset this network's or every network's
     learned list (sites added by hand stay). On Windows also look for GoodbyeDPI and zapret and for a
     proxy setting left behind.
   - *Log*: the event journal, filtered by kind or searched.
+  - *Buy me a coffee*: how to support AutoDPI.
 
 ## Emergency brake
 
@@ -117,6 +119,12 @@ Open an issue at <https://github.com/Shuushi0/AutoDPI/issues>. A support report 
 Create a Support Report, or Maintenance → Create a support report on the settings page; it is written to
 your desktop as `autodpi-report.zip`), but it names the sites you opened and issues are public: do not
 attach it there. Say that you have one, and it will be asked for in private.
+
+## Supporting AutoDPI
+
+AutoDPI is free and stays free. If it is useful to you and you want to help keep it going, you can
+sponsor it on [GitHub Sponsors](https://github.com/sponsors/Shuushi0). Bitcoin and USDT (TRON) addresses are
+coming soon, under the cup button in the AutoDPI window and on the settings page's **Buy me a coffee** tab.
 
 ## How it works
 

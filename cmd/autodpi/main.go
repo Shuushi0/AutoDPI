@@ -214,7 +214,13 @@ func main() {
 		if len(args) != 1 {
 			die(i18n.T("kullanım: autodpi config-import DOSYA", "usage: autodpi config-import FILE"))
 		}
-		if err := ui.ImportConfig(paths.Default().Config, args[0]); err != nil {
+		p := paths.Default()
+		if p.System { // settings saved before the first install: the folder is not there yet
+			if err := sysx.SecureDir(p.Support); err != nil {
+				die("%v", err)
+			}
+		}
+		if err := ui.ImportConfig(p.Config, args[0]); err != nil {
 			die("%v", err)
 		}
 	case "lang":

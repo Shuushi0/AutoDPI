@@ -67,14 +67,14 @@ düğme gösterir; öyle kalırsa AutoDPI olsa da olmasa da hiçbir site açılm
   kalkan, ayar sayfasında Seçenekler'den açılır. Durum aynı yerden simgenin yanına yazıyla da
   yazdırılabilir ("Aktif", "Duraklatıldı"). Tıklayınca açılan pencerede durum ve duraklat düğmesi, şu
   anki ağ, sayaçlar (liste, direkt, yedek motor), son olaylar ve arama kutulu öğrenilen liste var.
-  "Ayarları Aç" ayar sayfasını açar; güç düğmesi servisi kapatıp çıkar (servis bilgisayar yeniden
-  açılınca yine başlar; servis yoksa yalnızca çıkar), AutoDPI çalışırken simgeyi gizler, destek raporu
+  "Ayarları Aç" ayar sayfasını açar; fincan AutoDPI'a nasıl destek olunacağını gösterir; güç düğmesi
+  servisi kapatıp çıkar (servis bilgisayar yeniden açılınca yine başlar; servis yoksa yalnızca çıkar), AutoDPI çalışırken simgeyi gizler, destek raporu
   yazar, acil freni çalıştırır ya da AutoDPI'ı kaldırır. Servis kapalıysa pencere onu başlatmayı, kurulu
   değilse kurmayı önerir (yönetici parolası).
 - **Windows tepsi uygulaması**: bildirim alanında aynı kalkan, renkli. Tıklayınca macOS penceresiyle
   aynı içerikte küçük bir pencere ve aynı güç düğmesi açılır. Sağ tık AutoDPI'ı aç, duraklat ve sürdür,
-  ayar sayfası, servisi başlat (kapalıyken) ve servisi kapat seçeneklerini verir. Her oturum açılışında
-  başlar.
+  ayar sayfası, servisi başlat ve AutoDPI'dan çık (servis kapalıyken) ya da servisi kapat seçeneklerini
+  verir. Her oturum açılışında başlar.
 - **Simgeyi gizlemek** (güç düğmesi → **Simgeyi gizle, arka planda çalışsın**): servis simgesiz
   çalışmaya devam eder; AutoDPI yeniden açılınca (Uygulamalar ya da Başlat menüsü) simge geri gelir.
   Aynı sorudaki "Bir sonraki oturum açılışında geri gelsin" kutusu işaretlenirse simge yalnızca o zamana
@@ -88,17 +88,19 @@ düğme gösterir; öyle kalırsa AutoDPI olsa da olmasa da hiçbir site açılm
     site ekleme ve çıkarma. **Siteyi denetle** bir siteye şimdi bakar ve bu ağda engelli olup olmadığını,
     hangi motorun açtığını sade bir dille söyler; hangi tekniğin geçtiğini ayrıntılı da ölçebilir.
     **Açılamayanlar** AutoDPI'ın deneyip açamadığı siteleri listeler.
-  - *Ayarlar*: motor sırası, sahte SNI, dil, yeniden test aralığı, yedek motor gecikmesi, DNS devralma
-    ve QUIC engelleme, sessiz engelde tüm motorlar, yerel alan adları, dokunulmayacak siteler, DNS
+  - *Ayarlar*: motor sırası, sahte SNI, dil, yeniden test aralığı, yedek motor gecikmesi, QUIC
+    engelleme, sessiz engelde tüm motorlar, yerel alan adları, dokunulmayacak siteler, DNS
     sunucuları ve güncelleme denetimi sıklığı. Kaydetmek yönetici izni ister; gereken ayarlarda servis
-    kendiliğinden yeniden başlar, dil ve güncelleme sıklığı hemen uygulanır. macOS'ta ayrıca menü
-    çubuğu simgesinin renkli olması ve durumun yanına yazılması; bunlar da hemen uygulanır.
+    kendiliğinden yeniden başlar, dil ve güncelleme sıklığı hemen uygulanır. macOS'ta ayrıca DNS
+    devralma ile menü çubuğu simgesinin renkli olması ve durumun yanına yazılması; son ikisi hemen
+    uygulanır.
   - *Bakım*: yakalamayı yenile, DNS önbelleğini temizle, listeyi yeniden sına, açık alan adlarını
     sıfırla, servisi yeniden başlat, denetimleri çalıştır, destek raporu oluştur, durumları dene (seçilen
     durum 20 saniye simgede, pencerede ve sayfada görünür), günlükleri temizle, bu ağın ya da bütün
     ağların listesini sıfırla (elle eklenenler kalır). Windows'ta ayrıca GoodbyeDPI ve zapret denetimi
     ile kalmış proxy ayarı denetimi.
   - *Günlük*: olay kaydı; türe göre süzülür, aranabilir.
+  - *Kahve ısmarla*: AutoDPI'a nasıl destek olunacağı.
 
 ## Acil fren
 
@@ -113,6 +115,13 @@ başlatana kadar kapalı kalır.
 (güç düğmesi → Destek raporu oluştur, ya da ayar sayfasında Bakım → Destek raporu oluştur; masaüstünüze
 `autodpi-rapor.zip` olarak yazılır), ama açtığınız sitelerin adlarını içerir ve sorunlar herkese açıktır:
 raporu oraya eklemeyin. Elinizde olduğunu yazın; sizden özel olarak istenir.
+
+## Destek olmak
+
+AutoDPI ücretsizdir ve ücretsiz kalacak. İşinize yarıyorsa ve sürmesine katkı vermek isterseniz
+[GitHub Sponsors](https://github.com/sponsors/Shuushi0) üzerinden destek olabilirsiniz. Bitcoin
+ve USDT (TRON) adresleri yakında AutoDPI penceresindeki fincan düğmesine ve ayar sayfasının **Kahve
+ısmarla** sekmesine eklenecek.
 
 ## Nasıl çalışır
 

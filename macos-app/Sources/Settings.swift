@@ -10,6 +10,8 @@ final class SettingsLauncher: ObservableObject {
     @Published private(set) var lastError: String?
     private(set) var url: URL?
     private var process: Process?
+    /// The program the page runs and its modification date when it started.
+    private var started: (path: String, date: Date?)?
     private var buffer = ""
     private var terminateObserver: NSObjectProtocol?
 
@@ -40,21 +42,37 @@ final class SettingsLauncher: ObservableObject {
 
     var isRunning: Bool { process?.isRunning == true }
 
+    private static func modified(_ path: String) -> Date? {
+        let real = (path as NSString).resolvingSymlinksInPath
+        return (try? FileManager.default.attributesOfItem(atPath: real))?[.modificationDate] as? Date
+    }
+
+    /// The program was replaced since the page started (the service was
+    /// updated): the page still runs the old one, so it is closed; the next
+    /// Open Settings starts the new one.
+    func closeIfOutdated() {
+        guard isRunning, let s = started, Self.modified(s.path) != s.date else { return }
+        shutdown()
+    }
+
     /// `extraArgs` exists for tests (`--no-open`).
     func open(extraArgs: [String] = []) {
         lastError = nil
+        closeIfOutdated()
         if isRunning, let url {
             NSWorkspace.shared.open(url)
             return
         }
+        if isRunning { return } // still starting: it opens the page itself, a second click would open another
         guard let bin = Self.findBinary() else {
             lastError = loc("autodpi bulunamadı (/usr/local/bin/autodpi)", "autodpi not found (/usr/local/bin/autodpi)")
             return
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: bin)
-        // --idle: the page may outlive this app (the icon hidden, or gone
-        // again after an error); it then stops by itself once unused.
+        // The page stops by itself a few seconds after its tab is closed
+        // (--idle: if no tab ever connects), with this app or after it (the
+        // icon hidden); the next Open Settings starts it again.
         p.arguments = ["ui", "--idle", "10m"] + extraArgs
         let out = Pipe()
         p.standardOutput = out
@@ -81,6 +99,7 @@ final class SettingsLauncher: ObservableObject {
         do {
             try p.run()
             process = p
+            started = (bin, Self.modified(bin))
         } catch {
             lastError = loc("Başlatılamadı: \(error.localizedDescription)", "Did not start: \(error.localizedDescription)")
         }

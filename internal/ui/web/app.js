@@ -33,7 +33,7 @@ $("msgclose").onclick = () => msg("");
 
 /* ---------- tabs ---------- */
 
-const TABS = ["overview", "list", "settings", "maint", "log"];
+const TABS = ["overview", "list", "settings", "maint", "log", "coffee"];
 function showTab(name) {
   if (!TABS.includes(name)) name = "overview";
   for (const v of document.querySelectorAll(".view")) v.hidden = v.dataset.view !== name;
@@ -50,6 +50,7 @@ document.addEventListener("click", (ev) => {
   if (a) setTimeout(() => $(a.dataset.focus).focus(), 0);
 });
 showTab(location.hash.slice(1));
+setupCoins();
 
 /* ---------- names ---------- */
 
@@ -313,7 +314,7 @@ function renderList() {
     emptyRow(body, state.listErr ? emptyState("i-warn", T("Liste okunamadı", "The list could not be read"), state.listErr, true)
       : all.length ? emptyState("i-search", T("Aramayla eşleşen kayıt yok", "No entry matches the search"))
         : emptyState("i-seal", state.networks.length || state.scope === "current" ? T("Bu ağda henüz kayıt yok", "No entries on this network yet") : T("Henüz kayıtlı ağ yok", "No network recorded yet"),
-          T("AutoDPI engellenen bir siteye rastlayınca onu buraya kendisi ekler. Yukarıdan elle de ekleyebilirsin.", "AutoDPI adds a blocked site here on its own when it meets one. You can also add one above.")));
+          T("AutoDPI engellenen bir siteye rastlayınca onu buraya kendisi ekler. Yukarıdan elle de ekleyebilirsiniz.", "AutoDPI adds a blocked site here on its own when it meets one. You can also add one above.")));
     return;
   }
   for (const r of rows) {
@@ -685,7 +686,7 @@ $("engineaddbtn").onclick = () => {
 
 function cfgBody() {
   return {
-    engines: state.engines,
+    engines: state.engines.slice(), // a copy: the order can be changed while a save waits for the password
     spoof_sni: $("spoof_sni").value,
     dns_takeover: $("dns_takeover").checked,
     block_quic: $("block_quic").checked,
@@ -706,8 +707,7 @@ function markDirty() {
   const dirty = JSON.stringify(cfgBody()) !== state.cfgSaved;
   $("savebar").classList.toggle("on", dirty);
   $("dirtytext").textContent = dirty ? T("Kaydedilmemiş değişiklik", "Unsaved changes") : T("Değişiklik yok", "No changes");
-  $("cfgsave").disabled = !dirty;
-  $("cfgreset").disabled = !dirty;
+  $("cfgsave").disabled = $("cfgreset").disabled = !dirty || !!state.saving;
 }
 $("cfgform").addEventListener("input", markDirty);
 $("cfgform").addEventListener("change", markDirty);
@@ -733,6 +733,7 @@ async function loadConfig() {
     $("maint-li-proxy").hidden = !c.proxy;
     state.canLab = !!c.lab;
     for (const row of document.querySelectorAll(".swrow.menubar")) row.hidden = !c.menubar;
+    $("dns_takeover").closest(".swrow").hidden = !c.dns_takeover;
     $("menubar_color").checked = !!(c.menubar && c.menubar.color);
     $("menubar_text").checked = !!(c.menubar && c.menubar.text);
     put("s-cfgpath", c.path);
@@ -783,6 +784,9 @@ $("cfgreset").onclick = async () => { await loadConfig(); msg(T("Ayarlar dosyada
 
 $("cfgform").onsubmit = async (ev) => {
   ev.preventDefault();
+  if (state.saving) return; // a second one would ask for the password again
+  state.saving = true;
+  $("cfgsave").disabled = $("cfgreset").disabled = true;
   const body = cfgBody();
   msg(T("Kaydediliyor… (yönetici izni sorulursa onaylayın)", "Saving… (approve the administrator prompt if one comes up)"), false, true);
   try {
@@ -791,9 +795,10 @@ $("cfgform").onsubmit = async (ev) => {
     state.cfgSaved = JSON.stringify(body);
     state.cfg = Object.assign({}, state.cfg, body);
     renderCfgSummary();
-    markDirty();
     if (body.language !== state.language) setTimeout(() => location.reload(), 1500); // the page in the new language
   } catch (e) { msg(T("Kaydedilemedi: ", "Not saved: ") + e.message, true); }
+  state.saving = false;
+  markDirty();
 };
 
 /* ---------- updates ---------- */
@@ -915,7 +920,7 @@ const MAINT = [
 // Shown where the page's server can write one (loadConfig says).
 const REPORT = {
   id: "report", group: "svc", path: "/api/report", sym: "i-text", color: "blue", sticky: true, label: T("Oluştur", "Create"), title: T("Destek raporu oluştur", "Create a support report"),
-  note: T("Durum, denetimler, liste ve günlük tek bir zip dosyasında masaüstünüze yazılır; hiçbir yere gönderilmez. Bir sorunu bildirirken bunu ekleyin. Açtığınız sitelerin adlarını içerir.", "The state, the checks, the list and the log are written to one zip file on your desktop; nothing is sent anywhere. Attach it when you report a problem. It holds the names of sites you opened."),
+  note: T("Durum, denetimler, liste ve günlük tek bir zip dosyasında masaüstünüze yazılır; hiçbir yere gönderilmez. Açtığınız sitelerin adlarını içerir: GitHub gibi herkese açık bir yere koymayın, yalnızca yardım istediğiniz kişiye gönderin.", "The state, the checks, the list and the log are written to one zip file on your desktop; nothing is sent anywhere. It holds the names of sites you opened: do not put it anywhere public, such as GitHub, send it only to the person you are asking for help."),
   done: (r) => T("Rapor yazıldı: ", "Report written: ") + r.path + ". " + r.warning,
 };
 
@@ -1035,3 +1040,24 @@ function refresh() { loadStatus(); loadList(); loadLog(); }
 refresh();
 loadConfig();
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+
+// Held open while this page is open in any tab: once nobody holds it the page
+// server stops (cmd/autodpi/ui.go), so a closed tab leaves nothing behind.
+// Opened again after a break (sleep, say); given up when the server is gone.
+// One tab holds it for all and the next takes over when it is closed: a
+// browser opens six connections to one address, and six tabs with one each
+// left none for anything else.
+async function hold() {
+  for (let fails = 0; fails < 3; ) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch("/api/hold", { headers: { "X-Token": TOKEN } });
+      if (!r.ok) throw new Error(r.statusText);
+      await r.text();
+    } catch { fails++; }
+    if (Date.now() - t0 > 10000) { fails = 0; continue; } // at once: a hidden tab's timers may come a minute late
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+}
+if (navigator.locks) navigator.locks.request("autodpi-hold", hold);
+else hold();

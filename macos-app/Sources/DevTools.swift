@@ -244,6 +244,8 @@ enum DevTools {
             shot("active-log-dark", store: active, tab: .log, dark: true)
             shot("active-list-light", store: active, tab: .list, dark: false)
             shot("active-list-dark", store: active, tab: .list, dark: true)
+            shot("active-coffee-light", store: active, tab: .coffee, dark: false)
+            shot("active-coffee-dark", store: active, tab: .coffee, dark: true)
             shot("paused-light", store: paused, tab: .log, dark: false)
             shot("standby-dark", store: standby, tab: .log, dark: true)
             shot("unreachable-light", store: down, tab: .log, dark: false)

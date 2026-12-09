@@ -247,6 +247,7 @@ func (d *Daemon) handle(ctx context.Context, r ipc.Request) (any, error) {
 		}
 		d.note(r.Cmd, "", "")
 		d.kickReconcile()
+		d.kickPause()
 		return map[string]any{"paused": r.Cmd == "pause"}, nil
 
 	case "maint":

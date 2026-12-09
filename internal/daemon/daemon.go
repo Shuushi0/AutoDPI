@@ -118,6 +118,7 @@ type Daemon struct {
 	restart   atomic.Bool        // Run returns ErrRestart instead of nil (maint restart)
 	quit      atomic.Bool        // maint shutdown: stay down
 	kick      chan struct{}
+	pauseKick chan struct{} // pause or resume: ciadpiLoop looks again at once
 	cands     chan candidate
 	retestGap time.Duration // pause between re-test probes
 
@@ -217,7 +218,7 @@ type system struct {
 
 func New(cfg config.Config, p paths.Set, self string, log *slog.Logger) *Daemon {
 	routeCache, foreignCache := newRouteCache(), newForeignCache()
-	d := &Daemon{cfg: cfg, p: p, self: self, log: log, state: StateStarting, retestGap: 2 * time.Second, auditKick: make(chan struct{}, 1)}
+	d := &Daemon{cfg: cfg, p: p, self: self, log: log, state: StateStarting, retestGap: 2 * time.Second, auditKick: make(chan struct{}, 1), pauseKick: make(chan struct{}, 1)}
 	d.sys = system{
 		audit: func(ctx context.Context, watched []string, compare bool) []audit.Finding {
 			facts := audit.Collect(ctx)
@@ -599,14 +600,17 @@ var ErrRestart = errors.New("restart requested")
 
 // ciadpiLoop keeps ciadpi running while the service is not paused: a pause
 // gives all traffic back, so the proxy goes too.
+//
+// It sleeps until something happens: pause and resume wake it (pauseKick),
+// with a slow tick as a safety net, instead of a fast tick looking at the
+// pause all the time.
 func (d *Daemon) ciadpiLoop(ctx context.Context) {
-	tick := time.NewTicker(500 * time.Millisecond)
-	defer tick.Stop()
 	isCiadpi := func(e singbox.Engine) bool { return e.Name == "ciadpi" }
 	for {
 		for d.st.Paused() {
 			select {
-			case <-tick.C:
+			case <-d.pauseKick:
+			case <-time.After(5 * time.Second):
 			case <-ctx.Done():
 				return
 			}
@@ -633,18 +637,21 @@ func (d *Daemon) ciadpiLoop(ctx context.Context) {
 				spec.Log.Error(supervise.MsgStartFailed, "proc", spec.Name, "err", err)
 			} else {
 				running := true
+				back := time.NewTimer(engineBackAfter) // up this long: its sites come back
 				for running && !d.st.Paused() && ctx.Err() == nil {
 					select {
 					case <-p.Done():
 						running = false
 						spec.Log.Warn(supervise.MsgExited, "proc", spec.Name, "err", p.Err(), "after", time.Since(started).Round(time.Millisecond))
-					case <-tick.C:
+					case <-back.C:
 						if watch.running(time.Now(), started) {
 							d.setCiadpiOut(false)
 						}
+					case <-d.pauseKick:
 					case <-ctx.Done():
 					}
 				}
+				back.Stop()
 				if running {
 					p.Stop(5 * time.Second)
 					break // paused or stopping
@@ -850,6 +857,14 @@ func (d *Daemon) storeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// kickPause wakes ciadpiLoop after a pause or resume.
+func (d *Daemon) kickPause() {
+	select {
+	case d.pauseKick <- struct{}{}:
+	default:
 	}
 }
 

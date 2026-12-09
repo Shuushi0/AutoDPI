@@ -141,3 +141,35 @@ function updateNotice(u) {
 }
 
 const UPDATE_LABELS = { install: T("Güncelle", "Update"), notes: T("Notlar", "Notes"), skip: T("Bu sürümü atla", "Skip this version") };
+
+// setupCoins readies the crypto rows of the coffee tab: Copy puts the
+// address on the clipboard, or selects it where that is not allowed. An
+// address not set yet says "Soon", with no buttons.
+function setupCoins() {
+  for (const li of document.querySelectorAll("li[data-addr]")) { // not the QR drawings, which carry it too
+    const addr = li.dataset.addr;
+    const b = li.querySelector("[data-copy]");
+    const code = li.querySelector(".addr");
+    if (!addr) {
+      code.textContent = T("Yakında", "Soon");
+      li.classList.add("soon");
+      continue;
+    }
+    // In the small window the address is shortened in the middle, as the
+    // wallets do; the whole of it is in the tooltip and in Copy.
+    if ("short" in code.dataset) code.textContent = addr.slice(0, 12) + "…" + addr.slice(-8);
+    const label = b.lastChild.textContent, name = b.getAttribute("aria-label");
+    b.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(addr);
+        b.lastChild.textContent = T("Kopyalandı", "Copied");
+        b.setAttribute("aria-label", T("Kopyalandı", "Copied"));
+        setTimeout(() => { b.lastChild.textContent = label; b.setAttribute("aria-label", name); }, 1800);
+      } catch {
+        delete code.dataset.short;
+        code.textContent = addr;
+        getSelection().selectAllChildren(code);
+      }
+    };
+  }
+}

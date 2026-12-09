@@ -102,7 +102,7 @@ func TestWhereAReportGoes(t *testing.T) {
 func TestHomeFoldersLoseTheUserName(t *testing.T) {
 	in := "Service File Name:  C:\\Users\\Ayşe Yılmaz\\AppData\\Local\\sing-box\\WinDivert64.sys\n" +
 		"log-file c:\\users\\mehmet\\Downloads\\deneme.log\n" +
-		"app /Users/samet/Applications/AutoDPI.app\n" +
+		"app /Users/ada/Applications/AutoDPI.app\n" +
 		"plain C:\\ProgramData\\AutoDPI\\config.json\n" +
 		`quoted path="C:\\Users\\Ayşe\\Downloads\\x\\deneme.log"` + "\n"
 	want := "Service File Name:  C:\\Users\\<user>\\AppData\\Local\\sing-box\\WinDivert64.sys\n" +
