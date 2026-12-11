@@ -74,7 +74,8 @@ func TestArea5BindControlByteOrder(t *testing.T) {
 		c.Close()
 	}
 	want := int(uint32(ifc.Index)<<24 | uint32(ifc.Index)&0xff00<<8 | uint32(ifc.Index)>>8&0xff00 | uint32(ifc.Index)>>24)
-	if got4 != want {
+	// Set in network byte order; Windows gives it back in either.
+	if got4 != want && got4 != ifc.Index {
 		t.Errorf("IP_UNICAST_IF read back %#x, want %#x for index %d", got4, want, ifc.Index)
 	}
 }

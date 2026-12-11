@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -124,7 +126,13 @@ func ensureDir(dir, sddl string) error {
 	}
 	err = windows.CreateDirectory(p, sa)
 	if errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
-		if err = os.MkdirAll(filepath.Dir(dir), 0o755); err == nil {
+		// The folder above is as much ours: made the ordinary way it took
+		// what ProgramData passes down, and any user could then put files
+		// where an install later copies the program.
+		if filepath.Dir(dir) == dir {
+			return err // a drive that is not there
+		}
+		if err = ensureDir(filepath.Dir(dir), dirSDDL); err == nil {
 			err = windows.CreateDirectory(p, sa)
 		}
 	}
@@ -306,6 +314,79 @@ func OwnByRoot(path string) error {
 	return nil
 }
 
+// TrustedProgram checks that nobody but SYSTEM and Administrators can have put
+// the program at path, before an elevated process runs it: until the first
+// install any user may make the folder it would be in.
+func TrustedProgram(path string) error {
+	if err := CheckTrustedDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	h, err := openNoFollow(path, windows.READ_CONTROL)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	owner, reparse, isDir, err := ownerAndKind(h)
+	if err != nil {
+		return err
+	}
+	if reparse || isDir || !isTrustedOwner(owner) {
+		return fmt.Errorf("%s is not a program SYSTEM or Administrators put there", path)
+	}
+	return nil
+}
+
+// AdoptFiles makes the files in dir, the install folder, the administrators':
+// one that a user put there before the folder was locked down would stay
+// theirs to change, whatever its folder says. A link goes, and so does a
+// folder of somebody else's with all that is in it: the folders in here hold
+// only what the service makes again (the helpers, sing-box's configuration,
+// the socket, a download). What cannot be put right is an error, after the
+// rest has been gone through: the service is going to read these as SYSTEM.
+func AdoptFiles(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		path := filepath.Join(dir, e.Name())
+		var err error
+		if e.IsDir() {
+			if CheckTrustedDir(path) != nil {
+				err = os.RemoveAll(path)
+			}
+		} else {
+			err = adoptFile(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func adoptFile(path string) error {
+	h, err := openNoFollow(path, windows.READ_CONTROL)
+	if err != nil {
+		return err
+	}
+	owner, reparse, _, err := ownerAndKind(h)
+	windows.CloseHandle(h)
+	switch {
+	case err != nil:
+		return err
+	case reparse:
+		return os.Remove(path)
+	case isTrustedOwner(owner):
+		return nil
+	}
+	if err := OwnByRoot(path); err != nil {
+		return err
+	}
+	return SetDACL(path, "D:P(A;;FA;;;SY)(A;;FA;;;BA)") // the service opens config.json to readers again
+}
+
 type proc struct {
 	pid  uint32
 	exe  string // image file name, e.g. sing-box.exe
@@ -361,7 +442,8 @@ func ForeignSingBox(dir string) bool {
 }
 
 // KillByPath terminates every process whose image is one of paths (compared
-// case-insensitively, as NTFS does). It reports the paths that matched.
+// case-insensitively, as NTFS does), except this one: the tray app can be
+// what removes AutoDPI. It reports the paths that matched.
 func KillByPath(paths ...string) []string {
 	want := map[string]string{}
 	for _, p := range paths {
@@ -371,7 +453,7 @@ func KillByPath(paths ...string) []string {
 	var hit []string
 	for _, p := range processes(true) {
 		orig, ok := want[strings.ToLower(filepath.Clean(p.path))]
-		if p.path == "" || !ok {
+		if p.path == "" || !ok || p.pid == uint32(os.Getpid()) {
 			continue
 		}
 		if terminateAndWait(p.pid) && !seen[orig] {
@@ -492,4 +574,34 @@ func KillOtherInstances() int {
 		}
 	}
 	return n
+}
+
+// DeleteSoon deletes file, and then dir if nothing is left in it ("" for
+// none), a few seconds from now: what a program cannot do about its own file
+// while it runs. The command line is written out by hand, because cmd.exe
+// does not read quotes the way exec.Command writes them: a path with a space
+// in it (a user name, say) was not deleted.
+func DeleteSoon(file, dir string) {
+	sys, err := windows.GetSystemDirectory() // not from PATH: this may run elevated
+	if err != nil {
+		return
+	}
+	cmd := exec.Command(filepath.Join(sys, "cmd.exe"))
+	cmd.Dir = sys
+	// In variables: a % in a path would otherwise be read as the start of one.
+	cmd.Env = append(os.Environ(), "AUTODPI_FILE="+file, "AUTODPI_DIR="+dir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		CmdLine:       deleteSoonLine(sys, dir != ""),
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
+	_ = cmd.Start()
+}
+
+func deleteSoonLine(sys string, dir bool) string {
+	line := `"` + filepath.Join(sys, "PING.EXE") + `" -n 4 127.0.0.1 >nul & del /f /q "%AUTODPI_FILE%"`
+	if dir {
+		line += ` & rmdir "%AUTODPI_DIR%"`
+	}
+	return `cmd.exe /d /s /c "` + line + `"`
 }

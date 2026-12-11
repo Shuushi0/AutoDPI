@@ -23,8 +23,8 @@ import (
 // Kind names the service manager entry in doctor's output.
 func Kind() string { return i18n.T("launchd görevi", "launchd job") }
 
-// InstallHint is the command that installs the service.
-func InstallHint() string { return "sudo autodpi install" }
+// InstallHint is how the service is installed.
+func InstallHint() string { return i18n.T("AutoDPI'da Kur'a basın", "press Install in AutoDPI") }
 
 // LogPath is where the installed daemon writes its log.
 func LogPath(paths.Set) string { return launchd.DaemonLog }
@@ -38,9 +38,11 @@ func Uninstall(p paths.Set, purge bool) error {
 		if purge {
 			// Purge means nothing of AutoDPI stays: the app that install
 			// put into /Applications goes too (it stays on a plain
-			// uninstall, where the lists are kept for the next install).
+			// uninstall, where the lists are kept for the next install), and
+			// so does what it keeps in the users' folders.
 			removeApp()
 		}
+		removeUserTraces(purge)
 	}
 	return err
 }
@@ -52,6 +54,7 @@ func removeApp() {
 		return
 	}
 	_ = runApp("/usr/bin/pkill", "-f", "^"+regexp.QuoteMeta(update.AppPath)+"/Contents/MacOS/")
+	waitAppGone()
 	_ = os.RemoveAll(update.AppPath)
 }
 
@@ -164,7 +167,11 @@ func installAgent() {
 }
 
 // runApp runs the commands that restart the menu bar app; tests replace it.
-var runApp = func(name string, args ...string) error { return exec.Command(name, args...).Run() }
+var runApp = func(name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // none of them takes a second, unless it hangs
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Run()
+}
 
 // InstallTray puts the menu bar app from next to self into /Applications. The
 // running copy is closed only after the new one is in place, so a failed copy
@@ -175,12 +182,13 @@ func InstallTray(p paths.Set, self string) error {
 	if _, err := os.Stat(src); err != nil || src == update.AppPath {
 		return ErrTrayAbsent
 	}
-	if err := update.ReplaceTree(src, update.AppPath); err != nil {
+	uid, user := sudoUser()
+	// Theirs to delete, like a dragged copy.
+	if err := update.ReplaceTree(p, src, update.AppPath, uid); err != nil {
 		return err
 	}
 	installAgent()
-	if uid, user := sudoUser(); user != "" {
-		update.ChownTree(update.AppPath, uid) // theirs to delete, like a dragged copy
+	if user != "" {
 		restartApp(uid, user)
 	}
 	return nil
@@ -204,7 +212,7 @@ func InstallAppFrom(p paths.Set, app string, uid int) error {
 		installAgent()
 		return nil
 	}
-	if err := update.ReplaceTree(app, update.AppPath); err != nil {
+	if err := update.ReplaceTree(p, app, update.AppPath, uid); err != nil { // theirs to delete, like a dragged copy
 		return err
 	}
 	installAgent()
@@ -215,7 +223,6 @@ func InstallAppFrom(p paths.Set, app string, uid int) error {
 		_ = os.RemoveAll(app)
 	}
 	if uid > 0 {
-		update.ChownTree(update.AppPath, uid) // theirs to delete, like a dragged copy
 		restartApp(uid, "#"+strconv.Itoa(uid))
 	}
 	return nil

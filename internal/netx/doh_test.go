@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Shuushi0/AutoDPI/internal/dohtest"
 )
 
 // fakeDoH answers the JSON dialect. mode picks the behaviour; hits counts requests.
@@ -34,7 +36,7 @@ func answerA(ip string) func(http.ResponseWriter, *http.Request) {
 			fmt.Fprintf(w, "fl=1\nip=%s\n", ip)
 			return
 		}
-		fmt.Fprintf(w, `{"Status":0,"Answer":[{"type":1,"data":%q}]}`, ip)
+		dohtest.A(w, r, ip)
 	}
 }
 
@@ -47,7 +49,7 @@ func stall(w http.ResponseWriter, r *http.Request) {
 }
 
 func rcode(code int) func(http.ResponseWriter, *http.Request) {
-	return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintf(w, `{"Status":%d}`, code) }
+	return func(w http.ResponseWriter, r *http.Request) { dohtest.RCode(w, r, code) }
 }
 
 func client(attempt time.Duration, servers ...*fakeDoH) *DoH {
@@ -155,7 +157,7 @@ func TestDoHTXTAndPublicIPFailOver(t *testing.T) {
 			fmt.Fprint(w, "ip=198.51.100.4\n")
 			return
 		}
-		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":16,"data":"\"hello\""}]}`)
+		dohtest.TXT(w, r, "hel", "lo")
 	}
 	a, b := newFakeDoH(t, stall), newFakeDoH(t, txt)
 	d := client(100*time.Millisecond, a, b)
@@ -202,7 +204,7 @@ func TestPublicIPAsksTheTraceHostsWhenTheResolversHaveNoSuchPage(t *testing.T) {
 			w.WriteHeader(404)
 			return
 		}
-		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"data":"192.0.2.7"}]}`)
+		dohtest.A(w, r, "192.0.2.7")
 	}
 	other := newFakeDoH(t, notCloudflare)
 	trace := newFakeDoH(t, answerA("198.51.100.9"))

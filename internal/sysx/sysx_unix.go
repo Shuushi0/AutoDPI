@@ -25,6 +25,9 @@ func SecureExe(string) error { return nil }
 // everyone, changed by root only).
 func ShareConfig(string) error { return nil }
 
+// TrustedProgram is for Windows: the install directory's parent is root's here.
+func TrustedProgram(string) error { return nil }
+
 // OwnByRoot hands path to root:wheel (only root can).
 func OwnByRoot(path string) error { return os.Chown(path, 0, 0) }
 

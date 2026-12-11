@@ -34,7 +34,7 @@ var ErrBroken = errors.New("this copy does not work on this computer")
 func Sweep(base string, olderThan time.Duration) {
 	ents, _ := os.ReadDir(base)
 	for _, e := range ents {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), Prefix) {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), Prefix) && !strings.HasPrefix(e.Name(), oldPrefix) {
 			continue
 		}
 		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) >= olderThan {
@@ -44,7 +44,10 @@ func Sweep(base string, olderThan time.Duration) {
 }
 
 // Prefix starts the name of every work directory, for Sweep.
-const Prefix = ".selftest-"
+const Prefix = ".autodpi-selftest-"
+
+// oldPrefix is what it was up to 0.2.3.
+const oldPrefix = ".selftest-"
 
 // Run extracts the helpers into dir (created, and removed again) and checks
 // them, writing one line per step to out. The first failure is returned.

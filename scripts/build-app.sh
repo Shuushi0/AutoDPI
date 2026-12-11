@@ -63,6 +63,9 @@ if [ -x dist/autodpi ] && [ "${APP_WITHOUT_PROGRAM:-}" != 1 ]; then
 else
     echo "  carries no service program (run scripts/build.sh first)" >&2
 fi
+# The licenses of what the app carries go with it: the disk image holds
+# nothing but the app.
+cp LICENSE THIRD_PARTY.md "$APP/Contents/Resources/"
 # Ad-hoc signature: enough for a locally built app to launch.
 codesign --force --sign - "$APP" >/dev/null 2>&1
 codesign --verify --strict "$APP"

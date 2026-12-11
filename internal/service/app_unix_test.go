@@ -61,7 +61,7 @@ func installedApp(t *testing.T) string {
 func TestInstallTrayWithoutAppNextToBinary(t *testing.T) {
 	self, calls := appFixture(t)
 	writeApp(t, filepath.Dir(filepath.Dir(update.AppPath)), "unrelated")
-	if err := InstallTray(paths.Set{}, self); !errors.Is(err, ErrTrayAbsent) {
+	if err := InstallTray(paths.Set{Support: t.TempDir()}, self); !errors.Is(err, ErrTrayAbsent) {
 		t.Fatalf("err = %v, want ErrTrayAbsent", err)
 	}
 	if len(*calls) != 0 {
@@ -79,7 +79,7 @@ func TestInstallTrayReplacesAndReopensAsUser(t *testing.T) {
 	if uid == 0 {
 		t.Skip("needs a non-root uid")
 	}
-	if err := InstallTray(paths.Set{}, self); err != nil {
+	if err := InstallTray(paths.Set{Support: t.TempDir()}, self); err != nil {
 		t.Fatal(err)
 	}
 	if got := installedApp(t); got != "new" {
@@ -102,7 +102,7 @@ func TestInstallTrayRootShellDoesNotOpenAsRoot(t *testing.T) {
 	writeApp(t, filepath.Dir(self), "new")
 	t.Setenv("SUDO_UID", "")
 	t.Setenv("SUDO_USER", "")
-	if err := InstallTray(paths.Set{}, self); err != nil {
+	if err := InstallTray(paths.Set{Support: t.TempDir()}, self); err != nil {
 		t.Fatal(err)
 	}
 	if got := installedApp(t); got != "new" {
@@ -124,7 +124,7 @@ func TestInstallTrayFailedCopyKeepsRunningApp(t *testing.T) {
 	}
 	t.Setenv("SUDO_UID", strconv.Itoa(os.Getuid()+1))
 	t.Setenv("SUDO_USER", "someone")
-	if err := InstallTray(paths.Set{}, self); err == nil || errors.Is(err, ErrTrayAbsent) {
+	if err := InstallTray(paths.Set{Support: t.TempDir()}, self); err == nil || errors.Is(err, ErrTrayAbsent) {
 		t.Fatalf("err = %v, want a copy error", err)
 	}
 	if got := installedApp(t); got != "old" {
@@ -179,7 +179,7 @@ func TestInstallAppFromTheAppThatAsked(t *testing.T) {
 	if uid == 0 {
 		t.Skip("needs a non-root uid")
 	}
-	if err := InstallAppFrom(paths.Set{}, filepath.Join(src, "AutoDPI.app"), uid); err != nil {
+	if err := InstallAppFrom(paths.Set{Support: t.TempDir()}, filepath.Join(src, "AutoDPI.app"), uid); err != nil {
 		t.Fatal(err)
 	}
 	if got := installedApp(t); got != "from the disk image" {
@@ -196,7 +196,7 @@ func TestInstallAppFromTheAppThatAsked(t *testing.T) {
 	// Already in /Applications: nothing copied, nobody closed.
 	*calls = nil
 	writeApp(t, filepath.Dir(update.AppPath), "already there")
-	if err := InstallAppFrom(paths.Set{}, update.AppPath+"/", uid); err != nil {
+	if err := InstallAppFrom(paths.Set{Support: t.TempDir()}, update.AppPath+"/", uid); err != nil {
 		t.Fatal(err)
 	}
 	if got := installedApp(t); got != "already there" {
@@ -208,7 +208,7 @@ func TestInstallAppFromTheAppThatAsked(t *testing.T) {
 
 	// Not an app: refused, the installed one untouched.
 	for _, bad := range []string{t.TempDir(), filepath.Join(src, "AutoDPI.app", "Contents"), "/nonexistent/AutoDPI.app"} {
-		if err := InstallAppFrom(paths.Set{}, bad, uid); err == nil {
+		if err := InstallAppFrom(paths.Set{Support: t.TempDir()}, bad, uid); err == nil {
 			t.Errorf("%s was accepted as an app", bad)
 		}
 	}
@@ -243,7 +243,7 @@ func TestInstallAppFromACopyBesideTheInstalledOne(t *testing.T) {
 	if err := os.MkdirAll(other, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := InstallAppFrom(paths.Set{}, second, uid); err != nil {
+	if err := InstallAppFrom(paths.Set{Support: t.TempDir()}, second, uid); err != nil {
 		t.Fatal(err)
 	}
 	if got := installedApp(t); got != "new" {

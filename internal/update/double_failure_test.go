@@ -78,7 +78,7 @@ func TestTwoFailedRenamesNeverLoseTheApp(t *testing.T) {
 	r := newRig(t)
 	st := r.stageVersion(t, "B")
 	held := true
-	failRenames(t, func() bool { return held }, ".AutoDPI.app.new -> AutoDPI.app", ".AutoDPI.app.old -> AutoDPI.app")
+	failRenames(t, func() bool { return held }, "AutoDPI.app -> AutoDPI.app", ".AutoDPI.app.old -> AutoDPI.app")
 	s := State{}
 	err := Swap(r.p, st, "A", &s)
 	if err == nil {

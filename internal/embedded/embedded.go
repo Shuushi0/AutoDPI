@@ -50,6 +50,10 @@ func payload(name string) func() (io.ReadCloser, error) {
 // executable, all of it paged into RSS) just to learn what it should be.
 // Release builds without the generated file do not compile.
 
+// ErrCiadpi is Prepare's answer when only ciadpi could not be put in place (an
+// antivirus refuses it): sing-box is ready and the paths it returns are good.
+var ErrCiadpi = errors.New("ciadpi could not be put in place")
+
 var errNotEmbedded = errors.New("helper binaries are not embedded in this build")
 
 // Embedded reports whether this executable carries the helper binaries.
@@ -143,7 +147,7 @@ func Prepare(dir string) (Bins, error) {
 			return Bins{}, fmt.Errorf("lock down %s: %w", dir, err)
 		}
 	}
-	var out Bins
+	out := Paths(dir)
 	for _, name := range []string{SingBox, Ciadpi} {
 		dst := filepath.Join(dir, name)
 		want, ok := payloadHashes[name]
@@ -151,12 +155,10 @@ func Prepare(dir string) (Bins, error) {
 			return Bins{}, fmt.Errorf("extract %s: no build-time hash recorded", name)
 		}
 		if err := ensure(dst, payload(name), want); err != nil {
+			if name == Ciadpi {
+				return out, fmt.Errorf("%w: %w", ErrCiadpi, err)
+			}
 			return Bins{}, fmt.Errorf("extract %s: %w", name, err)
-		}
-		if name == SingBox {
-			out.SingBox = dst
-		} else {
-			out.Ciadpi = dst
 		}
 	}
 	return out, nil

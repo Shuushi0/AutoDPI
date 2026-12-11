@@ -39,6 +39,8 @@ func main() {
 	popupURL := flag.String("popup", "", "internal: run the popup window for this URL")
 	asWindow := flag.Bool("window", false, "internal: the popup is the setup's ordinary window")
 	uninstall := flag.Bool("uninstall", false, "remove AutoDPI (what Settings > Apps runs)")
+	remove := flag.String("remove", "", "internal: remove AutoDPI, as administrator, and write what went wrong to this file")
+	purge := flag.Bool("purge", false, "internal: with --remove, everything")
 	autostart := flag.Bool("autostart", false, "started at sign-in: stay quiet if the icon was hidden")
 	restarted := flag.Bool("restarted", false, "internal: started by the previous icon after an update")
 	open := flag.Bool("open", false, "internal: open the window once started (after an install from the folder's copy)")
@@ -49,6 +51,9 @@ func main() {
 	}
 	if *uninstall {
 		os.Exit(runUninstall())
+	}
+	if *remove != "" {
+		os.Exit(runRemove(*remove, *purge))
 	}
 
 	// --problem: AutoDPI is in an error and the icon was hidden (or closed).
@@ -100,7 +105,8 @@ func main() {
 			}
 			return
 		}
-		defer windows.CloseHandle(m)
+		closeM := sync.OnceFunc(func() { windows.CloseHandle(m) })
+		defer closeM()
 		a, err := newApp()
 		if err != nil {
 			confirm("AutoDPI", i18n.T("Tepsi uygulaması başlatılamadı: ", "The tray app could not start: ")+err.Error())
@@ -109,6 +115,8 @@ func main() {
 		a.upd = upd
 		go func() { time.Sleep(700 * time.Millisecond); a.togglePopup() }()
 		systray.Run(a.onReady, a.onExit)
+		closeM() // AutoDPI opened again from here on is a new start, not this one's window
+		a.removeOwn()
 		return
 	}
 	// One icon per user session. A second start (the Start menu shortcut while
@@ -166,6 +174,9 @@ func main() {
 		go func() { time.Sleep(700 * time.Millisecond); a.togglePopup() }()
 	}
 	systray.Run(a.onReady, a.onExit)
+	windows.CloseHandle(trayMutex) // see above
+	trayMutex = 0
+	a.removeOwn()
 }
 
 var trayMutex windows.Handle
@@ -230,6 +241,8 @@ type app struct {
 	refreshMu sync.Mutex   // one refresh at a time
 	busy      atomic.Int32 // setup actions under way (remember)
 	updOpen   atomic.Bool  // the update window is open (a.upd)
+	removed   atomic.Bool  // AutoDPI was removed from this window (removeOwn)
+	purged    atomic.Bool  // ... with everything
 	problem   atomic.Bool  // started by the service for an error (--problem): leaves once it is over
 	winClass  atomic.Value // string: the class of the window this copy opened last (popupClass, setupClass)
 
@@ -248,6 +261,11 @@ func newApp() (*app, error) {
 	if self, err := os.Executable(); err == nil {
 		a.self = self
 		a.selfFile, _ = os.Stat(self)
+		if a.selfFile != nil {
+			// Go reads which file this is at the first comparison, not now:
+			// made after an update, that would be the new file.
+			os.SameFile(a.selfFile, a.selfFile)
+		}
 	}
 	srv := ui.New(ui.NewToken(), p.Config, func(req ipc.Request, out any, to time.Duration) error {
 		return ipc.Call(p.Sock, req, out, to)
@@ -511,7 +529,7 @@ func (a *app) refresh() {
 		} else { // busy: it runs, but does not take the request now
 			a.mShutdown.Disable()
 		}
-		if state == "unreachable" && installed {
+		if state == "unreachable" && installed && !(a.upd != nil && a.upd.repair) {
 			a.mStart.Show() // only where starting it can help
 		} else {
 			a.mStart.Hide()
@@ -642,8 +660,10 @@ func (a *app) togglePopup() {
 		// not be made (no WebView2: the page opened in the browser, served
 		// by this program), and not in the middle of an install: that one
 		// hands over to the installed icon when it is done, and one that
-		// failed shows the window again with what went wrong.
-		if !setup || cmd.ProcessState.ExitCode() != 0 {
+		// failed shows the window again with what went wrong. The same goes
+		// for a folder's copy that was the icon until AutoDPI was removed
+		// from its window.
+		if !setup && !a.removed.Load() || cmd.ProcessState.ExitCode() != 0 {
 			return
 		}
 		for a.busy.Load() > 0 {

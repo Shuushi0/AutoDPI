@@ -115,7 +115,28 @@ func (s State) Save(file string) error {
 // target is one file or bundle an update replaces.
 type target struct {
 	src, dst string
-	optional bool // replaced only when the user has it
+	fresh    string // where the new copy waits until it is renamed to dst
+	optional bool   // replaced only when the user has it
+}
+
+// stagingDir is where a new copy of the app is made. It is root's alone.
+//
+// The copy used to be made beside the old one, in /Applications, where any
+// program of an administrator's account may rename things without a password.
+// Making it means writing files and giving them to the app's owner, by name
+// and as root: with the half-made copy swapped for a folder of its own and a
+// link put into it, such a program had root change the owner of files
+// anywhere, the service's own program among them. Here nobody can get at the
+// copy before it is finished, and what happens in /Applications is one rename.
+// Both are on the same volume, as everything macOS lets a user write is.
+func stagingDir(p paths.Set) string { return filepath.Join(p.Support, "app-staging") }
+
+func makeStaging(p paths.Set) (string, error) {
+	dir := stagingDir(p)
+	if err := fsMkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	return dir, os.Chmod(dir, 0o700)
 }
 
 func targets(p paths.Set, stage string) []target {
@@ -123,12 +144,14 @@ func targets(p paths.Set, stage string) []target {
 	if runtime.GOOS == "windows" {
 		exe = ".exe"
 	}
-	ts := []target{{src: filepath.Join(stage, "autodpi"+exe), dst: p.Installed}}
+	ts := []target{{src: filepath.Join(stage, "autodpi"+exe), dst: p.Installed, fresh: newPath(p.Installed)}}
 	switch runtime.GOOS {
 	case "darwin":
-		ts = append(ts, target{src: filepath.Join(stage, "AutoDPI.app"), dst: AppPath, optional: true})
+		ts = append(ts, target{src: filepath.Join(stage, "AutoDPI.app"), dst: AppPath, optional: true,
+			fresh: filepath.Join(stagingDir(p), filepath.Base(AppPath))})
 	case "windows":
-		ts = append(ts, target{src: filepath.Join(stage, "autodpi-tray.exe"), dst: filepath.Join(p.Support, "autodpi-tray.exe"), optional: true})
+		tray := filepath.Join(p.Support, "autodpi-tray.exe")
+		ts = append(ts, target{src: filepath.Join(stage, "autodpi-tray.exe"), dst: tray, fresh: newPath(tray), optional: true})
 	}
 	return ts
 }
@@ -195,13 +218,14 @@ func Swap(p paths.Set, st Staged, from string, s *State) error {
 				continue // not in this archive
 			}
 		}
-		_ = fsRemoveAll(newPath(t.dst))
-		if err := copyTree(t.src, newPath(t.dst)); err != nil {
+		_ = fsRemoveAll(t.fresh)
+		err := copyFresh(p, t)
+		if err != nil {
 			cleanNew(use)
-			_ = fsRemoveAll(newPath(t.dst))
+			_ = fsRemoveAll(t.fresh)
 			return err
 		}
-		matchOwner(t.dst, newPath(t.dst))
+		matchOwner(t.dst, t.fresh)
 		use = append(use, t)
 	}
 	// On top of an update that was never confirmed (the user's "install now",
@@ -250,7 +274,7 @@ func Swap(p paths.Set, st Staged, from string, s *State) error {
 	}
 	for _, t := range use {
 		aside := asideFor(t.dst, over)
-		if err := replace(t.dst, newPath(t.dst), aside); err != nil {
+		if err := replace(t.dst, t.fresh, aside); err != nil {
 			if _, serr := os.Lstat(t.dst); serr != nil {
 				// It was moved aside and nothing took its place: this one has
 				// to be put back as well. Left out, the swap counted as
@@ -416,24 +440,32 @@ func clearPath(path string) {
 	}
 }
 
-// ReplaceTree puts a copy of src at dst in one step, keeping the owner of the
-// copy it replaces. On an error dst is as it was.
-func ReplaceTree(src, dst string) error {
+// ReplaceTree puts a copy of src at dst in one step. The copy belongs to uid,
+// or with uid 0 to the owner of what it replaces. On an error dst is as it
+// was.
+func ReplaceTree(p paths.Set, src, dst string, uid int) error {
 	// Names of its own, which the updater neither uses nor cleans up: this
 	// runs right after the service was started, whose first act is to clear
 	// the updater's leftovers (Resume). Sharing the updater's names meant
 	// that start could delete the copy being made here half way, and the
 	// old app with it.
-	base := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst))
-	fresh, old := base+".installing", base+".replaced"
+	dir, err := makeStaging(p)
+	if err != nil {
+		return err
+	}
+	fresh := filepath.Join(dir, filepath.Base(dst)+".installing")
+	old := filepath.Join(filepath.Dir(dst), "."+filepath.Base(dst)+".replaced")
 	_ = fsRemoveAll(fresh)
 	if err := copyTree(src, fresh); err != nil {
 		_ = fsRemoveAll(fresh)
 		return err
 	}
 	matchOwner(dst, fresh)
+	if uid > 0 {
+		chownTree(fresh, uid) // before it is moved: see stagingDir
+	}
 	_ = fsRemoveAll(old)
-	err := fsRename(dst, old)
+	err = fsRename(dst, old)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		_ = fsRemoveAll(fresh)
 		return fmt.Errorf("move %s aside: %w", dst, err)
@@ -452,8 +484,19 @@ func ReplaceTree(src, dst string) error {
 
 func cleanNew(ts []target) {
 	for _, t := range ts {
-		_ = fsRemoveAll(newPath(t.dst))
+		_ = fsRemoveAll(t.fresh)
+		_ = fsRemoveAll(newPath(t.dst)) // the app's place up to 0.2.3
 	}
+}
+
+// copyFresh copies t.src to where the new copy waits.
+func copyFresh(p paths.Set, t target) error {
+	if filepath.Dir(t.fresh) == stagingDir(p) {
+		if _, err := makeStaging(p); err != nil {
+			return err
+		}
+	}
+	return copyTree(t.src, t.fresh)
 }
 
 // ErrSelfTest is the answer when the new version gave a verdict against
@@ -528,14 +571,18 @@ func Resume(p paths.Set, current string, s *State) Action {
 			// was still waiting beside it (the app) is put in place now.
 			over := s.Pending != nil
 			for _, t := range targets(p, "")[1:] {
-				if _, err := os.Lstat(newPath(t.dst)); err != nil {
+				fresh := t.fresh
+				if _, err := os.Lstat(fresh); err != nil {
+					fresh = newPath(t.dst) // the app's place up to 0.2.3, whose updater may have begun this
+				}
+				if _, err := os.Lstat(fresh); err != nil {
 					continue
 				}
 				if _, err := os.Lstat(t.dst); err != nil {
-					_ = fsRename(newPath(t.dst), t.dst)
+					_ = fsRename(fresh, t.dst)
 					continue
 				}
-				_ = replace(t.dst, newPath(t.dst), asideFor(t.dst, over))
+				_ = replace(t.dst, fresh, asideFor(t.dst, over))
 			}
 			sw.Starts = 0
 			s.Pending = sw
@@ -691,7 +738,7 @@ func cleanup(p paths.Set) {
 	}
 	for _, t := range targets(p, "") {
 		_ = fsRemoveAll(oldPath(t.dst))
-		_ = fsRemoveAll(newPath(t.dst))
+		cleanNew([]target{t})
 		_ = fsRemoveAll(failedPath(t.dst))
 		for _, pattern := range []string{oldPath(t.dst) + "-*", failedPath(t.dst) + "-*"} {
 			aside, _ := filepath.Glob(pattern)

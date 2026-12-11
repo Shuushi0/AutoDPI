@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,7 @@ func TestTidyTakesOutTheRetiredKeyAndNothingElse(t *testing.T) {
 	if c, err := Load(p); err != nil || c.HedgeMS != 900 {
 		t.Fatalf("the tidied file does not load as before: %+v %v", c.HedgeMS, err)
 	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 {
 		t.Fatalf("the file's mode changed: %v", fi.Mode().Perm())
 	}
 	// Nothing left to take out: not written again.

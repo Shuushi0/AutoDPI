@@ -27,9 +27,9 @@ import (
 // Kind names the service manager entry in doctor's output.
 func Kind() string { return i18n.T("Windows hizmeti", "Windows service") }
 
-// InstallHint is the command that installs the service.
+// InstallHint is how the service is installed.
 func InstallHint() string {
-	return i18n.T("autodpi install (yönetici terminalinde)", "autodpi install (in an administrator terminal)")
+	return i18n.T("AutoDPI'da Kur'a basın", "press Install in AutoDPI")
 }
 
 // ErrNotRoot is Install's and Uninstall's answer without an elevated token.
@@ -60,7 +60,7 @@ func Install(p paths.Set, self string) error {
 	if !sysx.IsRoot() {
 		return ErrNotRoot
 	}
-	if err := prepareRoot(p); err != nil {
+	if err := prepareRoot(p, true); err != nil {
 		return err
 	}
 	// The copy an earlier removal set aside (removeOrDefer) waits for a
@@ -199,11 +199,18 @@ func setRecovery(s *mgr.Service) error {
 // creating them atomically with their DACL and refusing anything a user
 // pre-created (EnsureTrustedDir). It fails closed: the service executes what
 // is in there as SYSTEM.
-func prepareRoot(p paths.Set) error {
+//
+// What is in there already is made the administrators' too. An install insists
+// on that; a start does not: an antivirus that lets nobody open a file it has
+// flagged must not keep the service down.
+func prepareRoot(p paths.Set, install bool) error {
 	if err := os.MkdirAll(filepath.Dir(p.Support), 0o755); err != nil {
 		return err
 	}
 	if err := sysx.EnsureTrustedDir(p.Support); err != nil {
+		return fmt.Errorf(i18n.T("%s kilitlenemedi: %w", "lock down %s: %w"), p.Support, err)
+	}
+	if err := sysx.AdoptFiles(p.Support); err != nil && install {
 		return fmt.Errorf(i18n.T("%s kilitlenemedi: %w", "lock down %s: %w"), p.Support, err)
 	}
 	// Before the socket got its own directory it sat in the root; a stale file
@@ -288,12 +295,15 @@ func Uninstall(p paths.Set, purge bool) error {
 	removeFirewallRules(p)
 	uninstallTray(p)
 	sysx.KillOtherInstances() // hidden settings-page servers the menu started
+	sysx.KillByPath(p.Installed)
+	defer deleteAsideSoon(p, purge)
 	stopWinDivert(p)
+	removeUserTraces(p, purge)
 	if purge {
 		removeOrDefer(p.Installed) // may be the running CLI itself
 		if err := os.RemoveAll(p.Support); err != nil {
-			// Only the running CLI, renamed aside, may be left: the
-			// directory goes with it at the next reboot.
+			// Only the running program, renamed aside, may be left: the
+			// directory goes with it (deleteAsideSoon, or the next reboot).
 			left, _ := os.ReadDir(p.Support)
 			for _, e := range left {
 				if !strings.HasSuffix(e.Name(), asideSuffix) {
@@ -331,6 +341,7 @@ func AfterTrial(p paths.Set) {
 	}
 	_ = os.Remove(p.Support) // only when nothing else is in it
 	stopWinDivert(p)
+	removeDriverTraces(p, profiles())
 }
 
 // StopConflicts stops GoodbyeDPI and zapret, which rewrite the same packets
@@ -399,22 +410,43 @@ func stopWinDivert(p paths.Set) {
 	if err != nil || !strings.Contains(strings.ToLower(c.BinaryPathName), `\sing-box\windivert\`) {
 		return
 	}
-	_ = stopAndWait(s, 5*time.Second) // a driver still in use stays until the next boot
+	if stopAndWait(s, 5*time.Second) == nil { // a driver still in use stays until the next boot
+		// sing-box marks the entry for deletion when it started the driver
+		// itself, not when it found it running. It makes a new one next time.
+		_ = s.Delete()
+	}
 }
 
 // removeFirewallRules deletes the Windows Firewall rules that name our
-// sing-box. Its TUN code adds one for the program ("sing-tun (path)") and
-// never removes it; matched by program path, so nobody else's rule goes.
+// programs. sing-box's TUN code adds one for itself ("sing-tun (path)") and
+// never removes it; Windows makes one for any program when its own question
+// about network access is answered. Matched by program path, so nobody
+// else's rule goes.
 func removeFirewallRules(p paths.Set) {
 	netsh := filepath.Join(os.Getenv("SystemRoot"), "System32", "netsh.exe")
+	if sys, err := windows.GetSystemDirectory(); err == nil {
+		netsh = filepath.Join(sys, "netsh.exe") // not from the environment: this runs elevated
+	}
 	if _, err := os.Stat(netsh); err != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, netsh, "advfirewall", "firewall", "delete", "rule", "name=all", "program="+filepath.Join(p.Bin, "sing-box.exe"))
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	_ = cmd.Run() // "no rules match" is an error too, and as good as done
+	for _, exe := range ourPrograms(p) {
+		cmd := exec.CommandContext(ctx, netsh, "advfirewall", "firewall", "delete", "rule", "name=all", "program="+exe)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+		_ = cmd.Run() // "no rules match" is an error too, and as good as done
+	}
+}
+
+// ourPrograms are the programs an install puts down.
+func ourPrograms(p paths.Set) []string {
+	tools := filepath.Join(p.Bin, "tools") // see embedded.ToolDir
+	return []string{
+		filepath.Join(p.Bin, "sing-box.exe"), filepath.Join(p.Bin, "ciadpi.exe"),
+		filepath.Join(tools, "sing-box.exe"), filepath.Join(tools, "ciadpi.exe"),
+		p.Installed, TrayPath(p),
+	}
 }
 
 // removeOrDefer deletes path; a running executable cannot be deleted on
@@ -429,6 +461,22 @@ func removeOrDefer(path string) {
 		path = aside
 	}
 	deleteAtReboot(path)
+}
+
+// deleteAsideSoon deletes what removeOrDefer set aside a few seconds after
+// this program, which is one of the two, has ended; the reboot is for when
+// that fails. With everything the install folder goes too. Only once it is
+// empty, so an install made in between is safe.
+func deleteAsideSoon(p paths.Set, purge bool) {
+	dir := ""
+	if purge {
+		dir = p.Support
+	}
+	for _, f := range []string{p.Installed, TrayPath(p)} {
+		if _, err := os.Lstat(f + asideSuffix); err == nil {
+			sysx.DeleteSoon(f+asideSuffix, dir)
+		}
+	}
 }
 
 const asideSuffix = ".delete-me"
@@ -499,7 +547,7 @@ func Run(ctx context.Context, inner func(context.Context) error) error {
 	// only logs a warning, this refuses to start.
 	body := func(ctx context.Context) error {
 		if p := paths.Default(); p.System && sysx.IsRoot() {
-			if err := prepareRoot(p); err != nil {
+			if err := prepareRoot(p, false); err != nil {
 				return err
 			}
 		}
@@ -671,7 +719,9 @@ func copyExec(src, dst string) error {
 	}
 	defer in.Close()
 	tmp := dst + ".new"
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
+	// A new file, not one that is there already: that would keep its owner.
+	_ = os.RemoveAll(tmp)
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
 	if err != nil {
 		return err
 	}
@@ -686,6 +736,10 @@ func copyExec(src, dst string) error {
 		return err
 	}
 	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := sysx.OwnByRoot(tmp); err != nil {
 		os.Remove(tmp)
 		return err
 	}

@@ -89,7 +89,7 @@ func RunElevated(exe, args string, wait bool) (uint32, error) {
 // the settings page is served by AutoDPI Setup.exe).
 func adminExe() (string, error) {
 	if p := paths.Default().Installed; p != "" {
-		if _, err := os.Stat(p); err == nil {
+		if sysx.TrustedProgram(p) == nil { // it is going to run as administrator
 			return p, nil
 		}
 	}

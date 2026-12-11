@@ -41,6 +41,7 @@ func area4Bin(t *testing.T) string {
 			buildErr = err
 			return
 		}
+		afterTests = append(afterTests, func() { os.RemoveAll(dir) })
 		binPath = filepath.Join(dir, "autodpi")
 		out, err := exec.Command("go", "build", "-o", binPath, ".").CombinedOutput()
 		if err != nil {

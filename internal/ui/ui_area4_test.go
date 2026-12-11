@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -412,7 +413,7 @@ func TestArea4_SaveDirectPermsReplaceAndNoLeftovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := os.Stat(p)
-	if st.Mode().Perm() != 0o644 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o644 {
 		t.Errorf("mode %v", st.Mode().Perm())
 	}
 	ents, _ := os.ReadDir(dir)
@@ -516,7 +517,7 @@ func TestArea4_StagedFileModeIsPrivate(t *testing.T) {
 	}
 	defer os.Remove(f.Name())
 	st, _ := f.Stat()
-	if st.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
 		t.Errorf("os.CreateTemp mode %v", st.Mode().Perm())
 	}
 }

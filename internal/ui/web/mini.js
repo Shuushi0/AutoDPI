@@ -122,10 +122,10 @@ async function loadStatus() {
     setState(...STATES.unreachable);
     $("detail").hidden = true;
     $("toggle").hidden = true;
-    $("down").hidden = false;
     // Starting or installing helps only when the service is really off: not
     // when this user may not reach it, it is busy, or this window is stale.
     const [title, lead, startable] = unreachText(e);
+    $("down").hidden = startable && needsRepair();
     $("downtitle").textContent = title;
     $("downlead").textContent = lead;
     $("downerr").textContent = e.kind === "gone" ? "" : e.message;
@@ -187,6 +187,7 @@ async function loadStatus() {
       $("downerr").textContent = T("AutoDPI durduruldu ve ağ ayarlarınız (DNS) eski hâline getirildi.", "AutoDPI was stopped and your network settings (DNS) were put back.")
         + ($("startsvc").hidden ? "" : T(" Yeniden açmak için Servisi başlat'a basın.", " Press Start the service to switch it back on."));
     }
+    $("down").hidden = startable && needsRepair(); // now that setup is known
     if (qrFrom) showQR(null, false); // or Esc would close a code nobody sees
     $("body").hidden = true;
     $("coffee").hidden = true; // its pane is in there
@@ -282,14 +283,21 @@ $("proxyclear").onclick = async () => {
   $("proxyclear").disabled = false;
 };
 
+// needsRepair: the installed program's file is gone. The repair card says what
+// to do; the one about the stopped service would offer a start that can only
+// fail.
+const needsRepair = () => !!(setup && setup.installed && setup.repair && canSetup("update") && !braked);
+
 function renderExtras(live) {
   const up = !!(setup && setup.update && canSetup("update"));
   $("foldupd").hidden = !up;
   if (up) {
-    $("foldupdtext").textContent = setup.same
+    $("foldupdtext").textContent = setup.repair
+      ? T("Kurulu AutoDPI'ın program dosyası yerinde değil; antivirüsünüz karantinaya almış olabilir. Antivirüste AutoDPI klasörüne izin verin, sonra Güncelle'ye basın. Listeleriniz ve ayarlarınız kalır.", "The installed AutoDPI's program file is missing; your antivirus may have put it in quarantine. Allow the AutoDPI folder in your antivirus, then press Update. Your lists and settings stay.")
+      : setup.same
       ? T("Bu klasördeki AutoDPI " + setup.version + ", kurulu olandan farklı bir derleme. Güncelle'ye basın; yönetici izni bir kez sorulur. Listeleriniz ve ayarlarınız kalır.", "The AutoDPI in this folder (" + setup.version + ") is a different build from the one installed. Press Update; administrator permission is asked once. Your lists and settings stay.")
       : T("Kurulu sürüm " + setup.update + ", bu klasördeki " + setup.version + ". Güncelle'ye basın; yönetici izni bir kez sorulur. Listeleriniz ve ayarlarınız kalır.", "Installed: " + setup.update + ", in this folder: " + setup.version + ". Press Update; administrator permission is asked once. Your lists and settings stay.");
-    $("foldupdtitle").textContent = setup.same ? T("Bu klasörde başka bir AutoDPI derlemesi var", "This folder has another build of AutoDPI") : T("Bu klasörde daha yeni bir AutoDPI var", "This folder has a newer AutoDPI");
+    $("foldupdtitle").textContent = setup.repair ? T("AutoDPI'ın onarılması gerekiyor", "AutoDPI needs a repair") : setup.same ? T("Bu klasörde başka bir AutoDPI derlemesi var", "This folder has another build of AutoDPI") : T("Bu klasörde daha yeni bir AutoDPI var", "This folder has a newer AutoDPI");
     $("foldupdbtn").disabled = !!working || conflictBusy;
   }
   const name = Date.now() - conflictStopped < 8000 ? "" : live || conflictAtOpen;
@@ -493,7 +501,11 @@ async function trayAct(a) {
 
 /* ---------- setup ---------- */
 
-function canSetup(a) { return !!(setup && setup.setup && tray.includes(a)); }
+function canSetup(a) {
+  // Removing works even when the installed program itself is gone.
+  const able = setup && (setup.setup || (setup.remove && a.startsWith("uninstall")));
+  return !!(able && tray.includes(a));
+}
 
 // loadSetup asks the hosting app what it can set up; it changes with an
 // install or a removal, so it is asked again whenever it matters.
@@ -704,8 +716,8 @@ pop.onclick = async (e) => {
     return;
   }
   if (a === "uninstall") {
-    const how = await ask(T("AutoDPI kaldırılsın mı? Servis durdurulur ve kaldırılır, ağ ayarlarınız eski hâline döner.\n\nÖğrenilen listeler ve günlükler sonraki bir kurulum için saklanabilir ya da silinebilir.",
-      "Remove AutoDPI? The service is stopped and removed, and your network settings go back to what they were.\n\nThe learned lists and the logs can be kept for a later install, or deleted."), [
+    const how = await ask(T("AutoDPI kaldırılsın mı? Servis durdurulur ve kaldırılır, ağ ayarlarınız eski hâline döner.\n\nÖğrenilen listeler, günlükler ve ayarlar sonraki bir kurulum için saklanabilir ya da silinebilir.",
+      "Remove AutoDPI? The service is stopped and removed, and your network settings go back to what they were.\n\nThe learned lists, the logs and the settings can be kept for a later install, or deleted."), [
       { label: T("Kaldır, listeler kalsın", "Remove, keep the lists"), value: "uninstall", primary: true },
       { label: T("Kaldır ve her şeyi sil", "Remove and delete everything"), value: "uninstall-purge", danger: true },
     ]);

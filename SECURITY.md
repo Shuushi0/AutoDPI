@@ -15,7 +15,9 @@ it when the user presses Update.
 ## What counts
 
 - Anything that lets another account on the same computer, or a web page open in the browser, control the
-  service, read what it stores (the learned lists, the log) or run code with its rights.
+  service, read what it stores (the learned lists, the log) or run code with its rights. By design, people
+  signed in to a Windows computer, and administrators on macOS, can use the service through the AutoDPI
+  window: see the lists and recent events, pause it or shut it down.
 - Anything that lets someone on the network make AutoDPI install something, send traffic somewhere it
   should not go, or leave the computer's DNS or routes in a broken state.
 - A flaw in how updates are signed or checked.

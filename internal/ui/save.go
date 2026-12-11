@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/config"
+	"github.com/Shuushi0/AutoDPI/internal/fsx"
 	"github.com/Shuushi0/AutoDPI/internal/i18n"
 )
 
@@ -229,7 +230,7 @@ func saveDirect(path string, data []byte) error {
 		return err
 	}
 	shareConfig(tmp, path)
-	return os.Rename(tmp, path)
+	return fsx.Rename(tmp, path) // waits a moment for a reader on Windows
 }
 
 func saveAdmin(path string, data []byte) error {

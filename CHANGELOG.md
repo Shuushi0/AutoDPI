@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.2.4 RC — 2026-12-11
+
+**When a site does not open**
+
+- **DNS servers** on the settings page now works with the servers it names as examples. With only AdGuard,
+  Quad9 or Google in it, AutoDPI stayed on "Standby" for good and no blocked site opened: before it starts,
+  it checks the server, and it asked in a way only Cloudflare's servers understand. The window blamed your
+  connection for it.
+- A DNS server that filters, such as AdGuard, has to be the only one in that field. With several servers
+  the first answer is used, so ads could still get through. The settings page now says so.
+- A site whose name has Turkish letters in it can now be checked and added to the list. It used to be
+  turned down as not being a name. So was an address copied from the browser, such as
+  `https://example.com/page`: that works now too, and only the site's name is used.
+
+**Removing AutoDPI**
+
+- "Remove and Delete Everything" used to leave a few things behind: the app's settings and caches in your
+  user folder and, on Windows, the window's browser data, the WinDivert driver's file and what Windows had
+  noted about AutoDPI's icon. They go now. If you keep the lists, the caches and temporary files still go.
+- Windows: removing AutoDPI from Settings → Apps now asks whether the learned lists, the logs and the
+  settings should go too. It used to keep the lists and the logs without asking.
+- Windows: when an antivirus had taken AutoDPI's program file, AutoDPI could not be removed, and **AutoDPI
+  Setup** only brought up the window that could not do anything. It can now be removed without that file,
+  and opening **AutoDPI Setup** from the folder you downloaded offers to repair it.
+
+**Security**
+
+- macOS: while an update was being installed, another program already running on an administrator's account
+  could have used that moment to become administrator without your password. The new version is now made
+  ready in a folder no other program can enter.
+- Windows: before AutoDPI was installed for the first time, another account or program on the computer
+  could have put files into the folder it installs to. The install now takes such files over or removes
+  them.
+
+**Fixes**
+
+- **Pause** now gives the network back at once. While the connection was not answering, which is when you
+  are likely to press it, it could take more than 20 seconds.
+- When the computer ran out of open files for a moment, AutoDPI stopped taking new connections and sites
+  hung until it was restarted. It now carries on.
+- When an antivirus had removed ciadpi, one of the helper programs, AutoDPI did not start again after a
+  restart of the computer. It now starts and uses the other engines.
+- macOS: if the Mac was shut down in the middle of a five-minute trial, its DNS setting stayed changed. The
+  window now says so and puts it back with one button.
+- macOS: the emergency brake said that it did not finish when there was no internet connection, although it
+  had done everything.
+- macOS: on an account that is not an administrator the window showed an error although AutoDPI worked. It
+  now says that it works and who can change it.
+- macOS: once its service had been disabled in macOS, AutoDPI could be neither started nor installed again.
+- macOS: the window is now sized in another way, as a further guard against the crash on opening that
+  0.2.1 fixed.
+
 ## 0.2.3 RC — 2026-12-10
 
 - AutoDPI is free and stays free. If you want to support it, there is now a cup button at the bottom of

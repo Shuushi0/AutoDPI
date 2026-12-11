@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Shuushi0/AutoDPI/internal/config"
+	"github.com/Shuushi0/AutoDPI/internal/dohtest"
 	"github.com/Shuushi0/AutoDPI/internal/netx"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
 	"github.com/Shuushi0/AutoDPI/internal/probe"
@@ -32,8 +32,8 @@ func quickDoH(t *testing.T, h http.HandlerFunc) string {
 	return s.URL
 }
 
-func okDNS(w http.ResponseWriter, _ *http.Request) {
-	fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"data":"192.0.2.1"}]}`)
+func okDNS(w http.ResponseWriter, r *http.Request) {
+	dohtest.A(w, r, "192.0.2.1")
 }
 
 func stallDNS(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }

@@ -32,9 +32,9 @@ Pencerede "Aktif" yazar; AutoDPI bundan sonra menü çubuğunda, saatin yanında
 Engelli bir siteyi açın: ilk deneme bir saniye kadar uzun sürebilir, sonra site listeye girer.
 
 Kaldırmak için: kalkan → güç düğmesi → **AutoDPI'ı kaldır…**. "Kaldır, listeler kalsın" öğrenilen
-listeleri, günlükleri ve uygulamayı sonraki bir kurulum için bırakır; "Kaldır ve her şeyi sil" hepsini
-siler. Uygulamayı Çöp Sepeti'ne sürüklerseniz AutoDPI bunu birkaç dakika içinde fark eder ve servisin de
-kaldırılıp kaldırılmayacağını sorar.
+listeleri, günlükleri ve uygulamayı sonraki bir kurulum için bırakır; "Kaldır ve her şeyi sil" hepsini,
+uygulamanın ayarları ve önbelleğiyle birlikte siler. Uygulamayı Çöp Sepeti'ne sürüklerseniz AutoDPI
+bunu birkaç dakika içinde fark eder ve servisin de kaldırılıp kaldırılmayacağını sorar.
 
 **Windows 10 (1803 ve sonrası) ya da 11, 64 bit**
 
@@ -46,7 +46,10 @@ kaldırılıp kaldırılmayacağını sorar.
 
 Kurulumdan sonra AutoDPI bildirim alanında ve Başlat menüsünde durur; klasörü silebilirsiniz. Simgenin
 nerede olduğunu bir bildirim söyler. Kaldırmak için: tepsi penceresi → güç düğmesi → **AutoDPI'ı
-kaldır…**, ya da Ayarlar → Uygulamalar → AutoDPI → Kaldır (bu yol öğrenilen listeleri hep bırakır).
+kaldır…**, ya da Ayarlar → Uygulamalar → AutoDPI → Kaldır. İkisi de öğrenilen listelerin, günlüklerin
+ve ayarların sonraki bir kurulum için kalmasını mı, her şeyin silinmesini mi istediğinizi sorar. Servis,
+güvenlik duvarı kuralları ve açılış kaydı iki durumda da gider; her şey silinirken kullanıcı klasörünüzde
+AutoDPI'a ait olanlar da silinir. Wintun sürücüsü kalır, çünkü bazı VPN programları da onu kullanır.
 Antivirüsünüz dosyalardan birini karantinaya alırsa antivirüsü kapatmayın: AutoDPI klasörüne izin verin
 ya da bir sorun (issue) açın. Pencere Edge WebView2 çalışma ortamını kullanır (Windows 11'de ve güncel
 Windows 10'da vardır); yoksa pencere AutoDPI'ı kuramaz ve ayar sayfası tarayıcıda açılır.
@@ -135,8 +138,8 @@ uygulama ─► sing-box TUN ─┬─ bu ağda engelli site ─► motor ─►
 
 - **Motorlar**, sırayla: `tlsrec` (ClientHello'yu iki TLS kaydına böler), `ciadpi` (byedpi desync
   zinciri), `tlsspoof` (sahte ClientHello, yalnızca root).
-- **Öğrenme ağa özeldir** (ISS'nin AS numarasına göre) ve kayıt edilebilir alan adı olarak tutulur. Art
-  arda birkaç kez direkt açılan site bellekte önbelleğe alınır ve hafif yoldan geçer; sonradan
+- **Öğrenme ağa özeldir** (ISS'nin AS numarasına göre) ve kaydedilebilir alan adı olarak tutulur. Art
+  arda birkaç kez direkt açılan site bellekte tutulur ve hafif yoldan geçer; sonradan
   engellenirse yeniden denemede açılır ve listeye girer. Yalnızca RST ya da enjekte edilmiş cevap engel
   sayılır; hat takılması hiçbir şeyi listeye sokmaz.
 - **DNS**: servis aktifken DNS soruları TUN'da yakalanır ve DoH ile yanıtlanır (iki çözücü, yedekli).
@@ -182,8 +185,9 @@ yalnızca o dosyada bulunur ve geliştiriciler içindir.
 
 AutoDPI etkinken sistemin kendi DNS ayarı kullanılmaz: yönlendiricideki bir DNS süzgeci, Pi-hole ya da
 sağlayıcının aile filtresi, siz duraklatana ya da durdurana kadar uygulanmaz. Kendi IP adresinde DoH
-yanıtlayan bir süzgeç (ör. AdGuard'ın `94.140.14.14`'ü) Ayarlar sekmesinde DNS sunucularına yazılabilir;
-yalnızca bir adla ya da kişisel bir bağlantıyla ulaşılanı yazılamaz.
+yanıtlayan bir süzgeç (ör. AdGuard'ın `94.140.14.14`'ü) Ayarlar sekmesinde DNS sunucularına yazılabilir.
+Onu tek başına yazın: birden çok sunucu varsa hangisinden gelirse gelsin ilk yanıt kullanılır. Yalnızca
+bir adla ya da kişisel bir bağlantıyla ulaşılan süzgeç kullanılamaz.
 
 ## Bilgisayarınızda neyi değiştirir, neyi saklar
 
@@ -201,14 +205,14 @@ kuralı. Etkinken bir ağ bağdaştırıcısı (Wintun) ekler; `tlsspoof` WinDiv
 **Saklananlar.** Öğrenilen listeler: bulduğu engelli siteler, ağ başına (ağ, internet sağlayıcınızın
 adıyla anılır). Günlük (macOS'ta `/var/log/autodpi.log`, yanında `autodpi.crash.log`; Windows'ta
 klasördeki `autodpi.log`): onardığı, açamadığı ya da daha yakından baktığı sitelerin adları ve zamanı; en
-çok 5 MB'lık iki dosya. İkisini de yalnızca bilgisayarın yöneticileri okuyabilir. Sayfada Bakım'dan
-temizlenir; "Kaldır ve her şeyi sil" siler.
+çok 5 MB'lık iki dosya. Sayfada Bakım'dan temizlenir; "Kaldır ve her şeyi sil" siler.
 
 **Bilgisayardan çıkanlar.** Projeye hiçbir şey gitmez (sunucusu yoktur). AutoDPI alan adlarını
 Cloudflare'e (ya da seçtiğiniz DNS sunucularına) sorar; Cloudflare'e hangi açık adresle çıktığınızı ve,
 içinde o adres geçen bir DNS sorusuyla, bu adresin hangi sağlayıcıya ait olduğunu sorar (Team Cymru'nun
 herkese açık dizini): bir ağı ötekinden böyle ayırır. Zehirli cevabı fark etmek için birkaç adı ağınızın
-kendi DNS sunucularına da sorar. GitHub'a yeni sürüm olup olmadığını sorar.
+kendi DNS sunucularına da sorar. Öğrenilen listedeki sitelere, hâlâ engelli olup olmadıklarını görmek için
+arada bir bağlanır. GitHub'a yeni sürüm olup olmadığını sorar.
 
 **İndirdiğinizi doğrulamak.** Her sürümde, indirilen her dosyanın SHA-256 özetini içeren bir `SHA256SUMS`
 dosyası ve projenin bu dosya üzerindeki imzası `SHA256SUMS.sig` vardır. Kurulu bir AutoDPI güncellemeden
@@ -216,12 +220,13 @@ dosyası ve projenin bu dosya üzerindeki imzası `SHA256SUMS.sig` vardır. Kuru
 
 ## Kaynaktan derleme
 
-Apple Silicon bir Mac'te Go 1.27.4 ya da yenisi, Xcode Command Line Tools (clang ve swiftc), curl, zip ve
-ağ bağlantısı gerekir (`scripts/release.sh` testleri ve `govulncheck`'i de çalıştırır; bir test düşerse
-ya da yayımlanmış bir açık bulunursa durur). Daemon'ın içine gömdüğü her şey sabitlenmiş ve sağlama
-toplamıyla doğrulanır: sing-box 1.14.4 yalnızca AutoDPI'ın kullandığı parçalarla ve kendi
-düzeltmelerimizle kaynaktan derlenir (`tools/singbox`, `tools/singbox/patches`), byedpi 0.17.3 sürüm
-arşivinden.
+Apple Silicon bir Mac'te Go 1.27.5 ya da yenisi, Xcode Command Line Tools (clang ve swiftc), curl, zip,
+ağ bağlantısı ve Windows programları için mingw-w64 gerekir (`scripts/release.sh` testleri ve
+`govulncheck`'i de çalıştırır; bir test düşerse ya da yayımlanmış bir açık bulunursa durur). Daemon'ın
+içine gömdüğü her şey sabitlenmiş ve sağlama toplamıyla doğrulanır: sing-box 1.14.4 yalnızca AutoDPI'ın
+kullandığı parçalarla ve kendi düzeltmelerimizle kaynaktan derlenir (`tools/singbox`,
+`tools/singbox/patches`), byedpi 0.17.3 sürüm arşivinden, o da kendi düzeltmemizle
+(`tools/byedpi/patches`).
 
 ```bash
 scripts/release.sh              # dist/release: AutoDPI-dev.dmg, macOS ve Windows zip'leri, SHA256SUMS

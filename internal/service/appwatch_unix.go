@@ -191,5 +191,6 @@ func RemoveSelf(p paths.Set) {
 	_ = launchd.RemoveInstalled(p)
 	_ = os.Remove(agentPath)
 	_ = os.Remove(filepath.Join(p.Support, ".app-seen"))
+	removeUserTraces(false)
 	launchd.Bootout()
 }

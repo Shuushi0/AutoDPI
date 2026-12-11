@@ -125,6 +125,12 @@ func (d *Daemon) statusIn(T func(tr, en string) string) Status {
 	var upd *UpdateStatus
 	if d.upd != nil {
 		u := d.upd.status()
+		u.Error = worded(u.Error, T("tr", "en") == "tr")
+		if u.Last != nil && u.Last.Error != "" {
+			last := *u.Last // the record itself stays as it was written
+			last.Error = worded(last.Error, T("tr", "en") == "tr")
+			u.Last = &last
+		}
 		upd = &u
 	}
 	return Status{

@@ -52,7 +52,7 @@ body:
     id: state
     attributes:
       label: What does the state line say? / Durum satırı ne diyor?
-      description: 'The text next to "Active", "Standby"… in the app or `autodpi status`. / Uygulamada ya da `autodpi status` çıktısında "Aktif", "Beklemede"… yanındaki yazı.'
+      description: 'The text next to "Active", "Standby"… in the app. / Uygulamada "Aktif", "Beklemede"… yanındaki yazı.'
   - type: textarea
     id: check
     attributes:

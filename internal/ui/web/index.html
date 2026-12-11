@@ -293,7 +293,7 @@
           <div class="field">
             <label for="doh_servers" class="ftitle">[[DNS sunucuları|DNS servers]] <code>doh_servers</code></label>
             <input id="doh_servers" spellcheck="false" autocomplete="off" placeholder="1.1.1.1, 1.0.0.1">
-            <p class="fhelp">[[AutoDPI açıkken alan adları bu sunuculara şifreli olarak (DoH) sorulur; yalnızca IP adresi yazılır. Boş bırakılırsa 1.1.1.1 ve 1.0.0.1. Örnekler: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). AutoDPI açıkken sistemin kendi DNS ayarı (yönlendiricideki süzgeç, Pi-hole gibi) kullanılmaz.|While AutoDPI is on, names are asked of these servers, encrypted (DoH); IP addresses only. Left empty: 1.1.1.1 and 1.0.0.1. Examples: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). While AutoDPI is on, the system's own DNS setting (a filter on the router, a Pi-hole) is not used.]]</p>
+            <p class="fhelp">[[AutoDPI açıkken alan adları bu sunuculara şifreli olarak (DoH) sorulur; yalnızca IP adresi yazılır. Boş bırakılırsa 1.1.1.1 ve 1.0.0.1. Örnekler: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). Süzgeçli bir sunucuyu (AdGuard gibi) tek başına yazın: birden çok sunucuda ilk gelen yanıt kullanılır. AutoDPI açıkken sistemin kendi DNS ayarı (yönlendiricideki süzgeç, Pi-hole gibi) kullanılmaz.|While AutoDPI is on, names are asked of these servers, encrypted (DoH); IP addresses only. Left empty: 1.1.1.1 and 1.0.0.1. Examples: 9.9.9.9 (Quad9), 8.8.8.8 (Google), 94.140.14.14 (AdGuard). Enter a filtering server (such as AdGuard) alone: with several servers the first answer is used. While AutoDPI is on, the system's own DNS setting (a filter on the router, a Pi-hole) is not used.]]</p>
           </div>
         </div>
       </article>
@@ -317,7 +317,7 @@
 
 <!-- maintenance -->
 <section class="view" data-view="maint" aria-labelledby="h-maint" hidden>
-  <div class="vh"><h2 id="h-maint">[[Bakım|Maintenance]]</h2><span class="muted">[[Yönetici izni gerekmez; işi servis yapar.|No administrator permission needed; the service does it.]]</span></div>
+  <div class="vh"><h2 id="h-maint">[[Bakım|Maintenance]]</h2><span class="muted">[[İşlerin çoğunu servis yapar; Windows'ta bazıları yönetici izni sorar.|The service does most of this; on Windows some items ask for administrator permission.]]</span></div>
   <article class="card s6">
     <div class="card-h"><span class="ico teal"><svg><use href="#k-waves"/></svg></span><h3>[[Ağ ve liste|Network and list]]</h3></div>
     <ul id="maint-net" class="mlist"></ul>

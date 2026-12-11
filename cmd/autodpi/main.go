@@ -140,6 +140,7 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout, os.Stderr = f, f
+		service.OutFile = os.Args[2]
 		os.Args = append(os.Args[:1:1], os.Args[3:]...)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
@@ -487,6 +488,9 @@ func installedVersion(exe string) string {
 	if _, err := os.Stat(exe); err != nil {
 		return ""
 	}
+	if sysx.IsRoot() && sysx.TrustedProgram(exe) != nil {
+		return "" // not run as administrator; the install replaces it
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "version")
@@ -549,6 +553,12 @@ func uninstall(args []string) {
 	}
 	selfcheck.Sweep(paths.Default().Support, 0)
 	fmt.Println(i18n.T("kaldırıldı.", "removed."))
+	if service.OutFile != "" {
+		// The tray app that would delete this file when it has read it is
+		// gone with the rest; it is only read when something failed.
+		os.Stdout.Close()
+		_ = os.Remove(service.OutFile)
+	}
 }
 
 // ---- client commands -------------------------------------------------------

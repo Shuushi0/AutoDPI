@@ -4,7 +4,7 @@ package version
 
 import "runtime/debug"
 
-const Version = "0.2.3-rc"
+const Version = "0.2.4-rc"
 
 // Build tells one build of a version from another: the commit it was made
 // from, and "-dirty" when the tree had changes that are in no commit. The

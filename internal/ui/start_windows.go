@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 
@@ -14,7 +15,11 @@ import (
 // app's "Start the service", and the compact view's start button in a plain
 // `autodpi ui`.
 func StartService() error {
-	_, err := RunElevated("sc.exe", "start "+paths.ServiceName, false)
+	sc := "sc.exe"
+	if sys, err := windows.GetSystemDirectory(); err == nil {
+		sc = filepath.Join(sys, sc) // not from PATH: this runs elevated
+	}
+	_, err := RunElevated(sc, "start "+paths.ServiceName, false)
 	if errors.Is(err, windows.ERROR_CANCELLED) {
 		return errors.New(i18n.T("yönetici izni verilmedi, servis başlatılmadı", "administrator permission was not given; the service was not started"))
 	}

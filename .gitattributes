@@ -1,1 +1,3 @@
+# The scripts and patches are read by bash and git on Windows too.
+* text=auto eol=lf
 *.cmd eol=crlf

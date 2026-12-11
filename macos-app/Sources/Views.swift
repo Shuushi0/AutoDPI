@@ -95,6 +95,7 @@ struct KindStyle {
             if let p = store.localProxy { ProxyCard(store: store, proxy: p) }
 
             if let err = store.connectionError, err.isUnreachable {
+                if store.dnsLeftBehind { DNSLeftCard(store: store) }
                 UnreachableCard(store: store, error: err)
             } else {
                 if store.serviceIsOlder { ServiceUpdateCard(store: store) }
@@ -445,6 +446,42 @@ struct ProxyCard: View {
     }
 }
 
+/// A trial the Mac was shut down in the middle of left the DNS setting
+/// changed (AppStore.dnsLeftBehind).
+struct DNSLeftCard: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(loc("DNS ayarınız değişik kaldı", "Your DNS setting was left changed"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(loc("Deneme yarıda kesildiği için Mac'iniz hâlâ 1.1.1.1 DNS sunucusunu kullanıyor. Eski ayarınıza dönmek için düğmeye basın; yönetici parolanız sorulur.",
+                         "The trial was cut short, so your Mac still uses the DNS server 1.1.1.1. Press the button to go back to your own setting; your administrator password is asked."))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    store.runBrake()
+                } label: {
+                    // Text only, as in ProxyCard.
+                    Text(loc("DNS ayarımı geri yükle", "Put My DNS Setting Back"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.orange))
+                }
+                .buttonStyle(.plain)
+                .disabled(store.busy)
+            }
+        }
+    }
+}
+
 /// The five-minute trial: the time left, ticking.
 struct TrialCard: View {
     @ObservedObject var store: AppStore
@@ -513,8 +550,8 @@ struct ServiceUpdateCard: View {
                 Label(loc("Servis eski sürümde", "The service is an older version"), systemImage: "arrow.up.circle.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text(loc("Çalışan servis \(store.status?.version ?? "?"), bu uygulama \(AppVersion.mine). Güncelle'ye basın; yönetici parolanız sorulur, servis birkaç saniyeliğine yeniden başlar.",
-                         "The running service is \(store.status?.version ?? "?"), this app is \(AppVersion.mine). Press Update; your administrator password is asked and the service restarts for a few seconds."))
+                Text(loc("Çalışan servis \(store.status?.version ?? "?"), bu uygulama \(AppVersion.mine). Servisi güncelle'ye basın; yönetici parolanız sorulur, servis birkaç saniyeliğine yeniden başlar.",
+                         "The running service is \(store.status?.version ?? "?"), this app is \(AppVersion.mine). Press Update the Service; your administrator password is asked and the service restarts for a few seconds."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -556,11 +593,12 @@ struct UnreachableCard: View {
             VStack(alignment: .leading, spacing: 8) {
                 // Not installed is no error to explain with a socket path: it
                 // is where everyone starts.
+                // The service works, only not for this account to see: no warning.
                 Label(notInstalled ? (store.trialOver ? loc("Deneme bitti", "The trial is over") : loc("AutoDPI henüz kurulmadı", "AutoDPI is not installed yet"))
                       : store.braked ? loc("Acil fren uygulandı", "The emergency brake was applied") : error.message,
-                      systemImage: notInstalled ? "arrow.down.circle.fill" : "exclamationmark.triangle.fill")
+                      systemImage: notInstalled ? "arrow.down.circle.fill" : store.isDenied ? "info.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(notInstalled ? Color.accentColor : Color.orange)
+                    .foregroundStyle(notInstalled || store.isDenied ? Color.accentColor : Color.orange)
                 Text(notInstalled
                      ? (store.trialStarting != nil
                         ? loc("Deneme başlatılıyor…", "Starting the trial…")

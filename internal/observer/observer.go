@@ -239,18 +239,29 @@ func (o *Observer) Serve(ln net.Listener) error {
 	}
 	o.ln = ln
 	o.mu.Unlock()
+	var delay time.Duration
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			if o.ctx.Err() != nil {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				return err
 			}
-			return err
+			// Anything else passes (the computer is out of file descriptors
+			// for a moment). Ending here left the port open with nobody
+			// behind it: new connections hung, and the capture did not come
+			// back until the service was restarted.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			select {
+			case <-time.After(delay):
+			case <-o.ctx.Done():
+				return nil
+			}
+			continue
 		}
+		delay = 0
 		o.mu.Lock()
 		if o.ctx.Err() != nil { // Close is (or will be) waiting: add nothing
 			o.mu.Unlock()

@@ -28,7 +28,7 @@ async function api(method, path, body) {
     throw err;
   }
   const lang = r.headers.get("X-AutoDPI-Lang");
-  if (lang && lang !== document.documentElement.lang && !api.reloading) {
+  if (lang && lang !== document.documentElement.lang && !api.reloading && path !== "/api/config") {
     api.reloading = true; // the language was changed meanwhile: the page in the new one
     location.reload();
   }
@@ -40,6 +40,19 @@ async function api(method, path, body) {
     throw err;
   }
   return j;
+}
+
+// asciiName writes a site's name the way DNS carries it: one with Turkish or
+// other letters (örnek.com.tr) in its xn-- form, which is what the browser
+// asks for too. Of an address (https://example.com/page, example.com:443) only
+// the name is taken.
+// Anything that is no name stays as it was typed.
+function asciiName(s) {
+  if (/^https?:\/\//i.test(s)) {
+    try { return new URL(s).hostname || s; } catch (e) { return s; }
+  }
+  if (!/[^\x00-\x7f]|[/:]/.test(s)) return s;
+  try { return new URL("http://" + s).hostname || s; } catch (e) { return s; }
 }
 
 // unreachText is what to show when the status could not be read, by the

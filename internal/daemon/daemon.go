@@ -190,6 +190,7 @@ type Daemon struct {
 	spoofErrAt  time.Time                   // ... and when
 	sbAlive     bool                        // the supervisor's current sing-box process has not exited
 	sbUpSince   time.Time                   // ... and when it was started
+	endCheck    context.CancelFunc          // ends the health check under way, nil without one
 	selfBroken  bool                        // the last plumbing check failed at the daemon's own observer
 	auditSig    string                      // what the log last said about it
 
@@ -379,8 +380,19 @@ func (d *Daemon) observerEngines() []observer.Engine {
 	return out
 }
 
+// resolve looks host up. A DNS server that filters (AdGuard, a family filter)
+// answers 0.0.0.0 for what it blocks: that is no address to try, and trying it
+// would reach this computer.
 func (d *Daemon) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
-	return d.doh.LookupIPv4(ctx, host)
+	ips, err := d.doh.LookupIPv4(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	ips = slices.DeleteFunc(ips, netx.Unroutable)
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("the DNS server gives no usable address for %s", host)
+	}
+	return ips, nil
 }
 
 // Run blocks until ctx ends (or MaxRuntime elapses), then restores the network.
@@ -449,7 +461,13 @@ func (d *Daemon) Run(ctx context.Context, opt Options) error {
 		// Before extracting: Windows keeps a running executable locked.
 		killStale(embedded.Paths(d.p.Bin), d.log)
 	}
-	if d.bins, err = embedded.Prepare(d.p.Bin); err != nil {
+	d.bins, err = embedded.Prepare(d.p.Bin)
+	if errors.Is(err, embedded.ErrCiadpi) {
+		// One engine of three. Its sites go the unlisted way (ciadpiLoop, which
+		// also tries again to put it in place); ending here left people whose
+		// antivirus takes it with no service at all after the next start.
+		d.log.Error("going on without ciadpi", "err", err)
+	} else if err != nil {
 		return err
 	}
 	if d.st, err = store.Open(d.p.State); err != nil {
@@ -860,8 +878,34 @@ func (d *Daemon) storeLoop(ctx context.Context) {
 	}
 }
 
-// kickPause wakes ciadpiLoop after a pause or resume.
+// checkContext is the context a health check runs under: pause ends it.
+// Checks take longest (up to 40 s) while the line does not answer, which is
+// when people press Pause, and the network was given back only once the check
+// was over.
+func (d *Daemon) checkContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	cctx, cancel := context.WithCancel(ctx)
+	d.mu.Lock()
+	d.endCheck = cancel
+	d.mu.Unlock()
+	if d.st != nil && d.st.Paused() { // paused before the line above: nobody else ends it
+		cancel()
+	}
+	return cctx, func() {
+		d.mu.Lock()
+		d.endCheck = nil
+		d.mu.Unlock()
+		cancel()
+	}
+}
+
+// kickPause wakes ciadpiLoop after a pause or resume, and ends a health check
+// that a pause finds under way.
 func (d *Daemon) kickPause() {
+	d.mu.Lock()
+	if d.endCheck != nil && d.st.Paused() {
+		d.endCheck()
+	}
+	d.mu.Unlock()
 	select {
 	case d.pauseKick <- struct{}{}:
 	default:
@@ -1124,9 +1168,11 @@ func (d *Daemon) reconcile(ctx context.Context) {
 			return
 		}
 		// Never take over DNS and TCP/443 unless the plumbing we depend on works.
-		err := d.sys.healthy(ctx)
-		if ctx.Err() != nil {
-			return // shutting down: a check cut short says nothing about the network
+		cctx, done := d.checkContext(ctx)
+		defer done()
+		err := d.sys.healthy(cctx)
+		if cctx.Err() != nil {
+			return // shutting down or paused: a check cut short says nothing about the network
 		}
 		d.recordHealth(err)
 		d.mu.Lock()
@@ -1454,12 +1500,14 @@ func (d *Daemon) watch(ctx context.Context) {
 		}
 	}
 	wait := d.checkWait() // what this check gave each request, for the log
-	err := d.sys.healthy(ctx)
+	cctx, done := d.checkContext(ctx)
+	defer done()
+	err := d.sys.healthy(cctx)
 	if err == nil {
-		err = d.sys.captureHealthy(ctx)
+		err = d.sys.captureHealthy(cctx)
 	}
-	if ctx.Err() != nil {
-		return // shutting down: a check cut short says nothing about the network
+	if cctx.Err() != nil {
+		return // shutting down or paused: a check cut short says nothing about the network
 	}
 	d.recordHealth(err)
 	// The check's own connections went through the observer and were counted

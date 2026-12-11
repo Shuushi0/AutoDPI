@@ -21,3 +21,6 @@ func hide(cmd *exec.Cmd) {
 // and an unelevated `autodpi status` got "Access is denied" after every
 // update.
 func matchOwner(old, fresh string) { _ = sysx.SecureExe(fresh) }
+
+// chownTree is macOS's: only the menu bar app is put in place for a user.
+func chownTree(string, int) {}

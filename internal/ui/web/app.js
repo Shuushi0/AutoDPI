@@ -61,7 +61,7 @@ const STATE_LABEL = {
 // What each state means for the traffic, under the hero's title.
 const STATE_LEAD = {
   active: T("Engelli siteler motorla açılıyor; diğer trafik doğrudan gidiyor.", "Blocked sites go through an engine; everything else goes direct."),
-  standby: T("Yakalama kurulu değil; trafik doğrudan gidiyor. Engel kalkınca servis kendisi devralır.", "The capture is not set up; traffic goes direct. The service takes over once it can."),
+  standby: T("Yakalama kurulu değil; trafik doğrudan gidiyor. Uygun olunca servis kendisi devreye girer.", "The capture is not set up; traffic goes direct. The service takes over once it can."),
   paused: T("Tüm trafik serbest; engelli siteler açılmaz. Servis açık kalır.", "All traffic is let go; blocked sites do not open. The service stays on."),
   offline: T("Ağ bağlantısı yok.", "There is no network connection."),
   error: T("Servis yakalamayı kuramadı; yeniden deneyecek.", "The service could not set up the capture; it will try again."),
@@ -219,6 +219,7 @@ async function loadStatus() {
     $("updated").classList.remove("stale");
   } catch (e) {
     state.st = "";
+    if (e.kind === "down") renderTrialStrip(0); // a trial that was running is over
     const [title, lead] = unreachText(e);
     setBadge("st-unreach", title, lead, e.kind === "gone" ? "" : e.message);
     $("toggle").disabled = true;
@@ -407,7 +408,7 @@ async function removeDomain(d) {
 
 $("addform").onsubmit = async (ev) => {
   ev.preventDefault();
-  const d = $("adddomain").value.trim();
+  const d = asciiName($("adddomain").value.trim());
   try {
     const r = await api("POST", "/api/add", { domain: d, engine: $("addengine").value });
     msg((r.added ? T("Eklendi: ", "Added: ") : T("Zaten listede: ", "Already listed: ")) + r.domain);
@@ -429,7 +430,7 @@ const VERDICT = {
 };
 
 async function checkSite(host) {
-  host = (host || "").trim();
+  host = asciiName((host || "").trim());
   if (!host) return;
   $("checkhost").value = host;
   const btn = $("checkbtn"), out = $("checkout");
@@ -691,12 +692,12 @@ function cfgBody() {
     dns_takeover: $("dns_takeover").checked,
     block_quic: $("block_quic").checked,
     escalate_on_silence: $("escalate_on_silence").checked,
-    local_domains: $("local_domains").value.split(/[\s,]+/).map((d) => d.trim().replace(/^\./, "").toLowerCase()).filter(Boolean),
+    local_domains: $("local_domains").value.split(/[\s,]+/).map((d) => asciiName(d.trim().replace(/^\./, "").toLowerCase())).filter(Boolean),
     retest_hours: parseInt($("retest_hours").value, 10) || 0,
     hedge_ms: parseInt($("hedge_ms").value, 10) || 0,
     language: $("language").value,
     update_check_hours: parseInt($("update_check_hours").value, 10) || 0,
-    direct_domains: $("direct_domains").value.split(/[\s,]+/).map((d) => d.trim().replace(/^\./, "").toLowerCase()).filter(Boolean),
+    direct_domains: $("direct_domains").value.split(/[\s,]+/).map((d) => asciiName(d.trim().replace(/^\./, "").toLowerCase())).filter(Boolean),
     doh_servers: $("doh_servers").value.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean),
   };
 }
@@ -795,7 +796,10 @@ $("cfgform").onsubmit = async (ev) => {
     state.cfgSaved = JSON.stringify(body);
     state.cfg = Object.assign({}, state.cfg, body);
     renderCfgSummary();
-    if (body.language !== state.language) setTimeout(() => location.reload(), 1500); // the page in the new language
+    if (body.language !== state.language) { // the page in the new language, once the line above can be read
+      api.reloading = true;
+      setTimeout(() => location.reload(), 4000);
+    }
   } catch (e) { msg(T("Kaydedilemedi: ", "Not saved: ") + e.message, true); }
   state.saving = false;
   markDirty();

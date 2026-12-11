@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -92,6 +93,9 @@ foreach ($f in @('`+abs(t, "../restore-network.ps1")+`')) {
 // Smart App Control) is then a terminating error for the whole brake script:
 // nothing after it runs. Run by itself it carries on.
 func TestEmergencyBrakeSurvivesABlockedProgram(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for whoami.exe is a shell script")
+	}
 	dir := t.TempDir()
 	sys := filepath.Join(dir, "sr", "System32")
 	pd := filepath.Join(dir, "pd", "AutoDPI")

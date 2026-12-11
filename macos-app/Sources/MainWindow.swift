@@ -31,8 +31,8 @@ import AppKit
     static let pinned: TimeInterval = 5
 
     private var window: NSWindow?
-    /// The hosted view, measured whenever the content may have changed size.
-    private var content: NSView?
+    /// The hosted content, measured whenever it may have changed size.
+    private var content: NSHostingController<AnyView>?
     private var resizeQueued = false
     private var pinnedUntil = Date.distantPast
     /// Where the panel hangs from: its top center.
@@ -70,23 +70,29 @@ import AppKit
         PopoverView(store: store, settings: SettingsLauncher.shared)
             .background(PanelBackground())
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .background(GeometryReader { Color.clear.preference(key: PanelSizeKey.self, value: $0.size) })
-            .onPreferenceChange(PanelSizeKey.self) { _ in
+            .fixedSize() // its own size, whatever the window has at the moment
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { _ in
                 MainActor.assumeIsolated { MainWindow.shared.contentMayHaveResized() }
             }
     }
 
     func show() {
         if window == nil {
-            let host = NSHostingController(rootView: Self.content(store: AppStore.shared))
+            let host = NSHostingController(rootView: AnyView(Self.content(store: AppStore.shared)))
             // The window is sized here, after SwiftUI's layout pass, never by
             // SwiftUI itself: a hosting view resizing its own window from
             // inside that pass looped until the stack ran out on some Macs
-            // (issue #4).
+            // (issue #4). Without sizing options it still did so for as long
+            // as it was the window's content view; inside a plain view it
+            // has no window to resize.
             host.sizingOptions = []
-            let w = Panel(contentRect: NSRect(origin: .zero, size: host.view.fittingSize),
+            let box = NSView(frame: NSRect(origin: .zero, size: Self.size(of: host)))
+            host.view.frame = box.bounds
+            host.view.autoresizingMask = [.width, .height]
+            box.addSubview(host.view)
+            let w = Panel(contentRect: box.frame,
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            w.contentViewController = host
+            w.contentView = box
             w.isOpaque = false
             w.backgroundColor = .clear
             w.hasShadow = true
@@ -99,8 +105,8 @@ import AppKit
             w.delegate = self
             // The size first, then the place: placed while the view had no
             // size yet, the window then grew from where it was put.
-            w.setContentSize(host.view.fittingSize)
-            content = host.view
+            w.setContentSize(Self.size(of: host))
+            content = host
             window = w
         }
         anchor = Self.anchorPoint()
@@ -111,6 +117,12 @@ import AppKit
         pinnedUntil = installed ? .distantPast : Date().addingTimeInterval(Self.pinned)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The size the content wants, in whole points.
+    private static func size(of host: NSHostingController<AnyView>) -> NSSize {
+        let s = host.sizeThatFits(in: CGSize(width: 372, height: CGFloat.greatestFiniteMagnitude))
+        return NSSize(width: s.width.rounded(.up), height: s.height.rounded(.up))
     }
 
     /// Under the shield when it is on a screen; else under the clock of the
@@ -160,8 +172,8 @@ import AppKit
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 self.resizeQueued = false
-                guard let w = self.window, let v = self.content else { return }
-                let want = v.fittingSize
+                guard let w = self.window, let host = self.content else { return }
+                let want = Self.size(of: host)
                 let have = w.contentLayoutRect.size
                 guard want.width > 0, want.height > 0,
                       abs(want.width - have.width) > 0.5 || abs(want.height - have.height) > 0.5 else { return }
@@ -213,10 +225,4 @@ private struct PanelBackground: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
-}
-
-/// The size the panel's content takes, so the window can follow it.
-private struct PanelSizeKey: PreferenceKey {
-    static let defaultValue = CGSize.zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
 }

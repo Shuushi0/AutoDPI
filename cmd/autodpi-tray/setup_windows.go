@@ -22,6 +22,7 @@ import (
 	"github.com/Shuushi0/AutoDPI/internal/ipc"
 	"github.com/Shuushi0/AutoDPI/internal/paths"
 	"github.com/Shuushi0/AutoDPI/internal/report"
+	"github.com/Shuushi0/AutoDPI/internal/selfcheck"
 	"github.com/Shuushi0/AutoDPI/internal/service"
 	"github.com/Shuushi0/AutoDPI/internal/sysx"
 	"github.com/Shuushi0/AutoDPI/internal/ui"
@@ -48,10 +49,10 @@ func (a *app) cli() (string, error) {
 			return p, nil
 		}
 	}
-	if p := paths.Default().Installed; p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
+	// It is going to run as administrator: not what somebody else put in the
+	// install folder before there was an install.
+	if p := paths.Default().Installed; p != "" && sysx.TrustedProgram(p) == nil {
+		return p, nil
 	}
 	return "", errors.New(i18n.T("program dosyaları eksik: \"AutoDPI Setup\"ı, indirdiğiniz klasörün içinden açın (klasörün tamamı çıkarılmış olmalı)",
 		"program files are missing: open \"AutoDPI Setup\" from inside the folder you downloaded (the whole folder must be extracted)"))
@@ -69,8 +70,9 @@ func (a *app) inFolder() bool {
 // folderUpdate is what a copy opened from an unpacked folder knows about the
 // AutoDPI already installed, when it can update it.
 type folderUpdate struct {
-	have string // the installed version
-	same bool   // the same version, another build
+	have   string // the installed version
+	same   bool   // the same version, another build
+	repair bool   // the installed program is gone (an antivirus took it)
 }
 
 // updateFrom tells whether this copy, opened from an unpacked folder, should
@@ -87,6 +89,12 @@ func updateFrom(self string) *folderUpdate {
 	mine := filepath.Join(filepath.Dir(self), "autodpi.exe")
 	if _, err := os.Stat(mine); err != nil {
 		return nil // not the unpacked folder: there is nothing here to install
+	}
+	if _, err := os.Stat(p.Installed); errors.Is(err, os.ErrNotExist) {
+		// The service is there and its program is not. The installed window
+		// can do nothing without it and sends people here; this copy used to
+		// bring up that same window again.
+		return &folderUpdate{have: version.Version, repair: true}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -283,19 +291,102 @@ func (a *app) handOver(path string) {
 // uninstall removes the service; with purge the learned lists and the logs
 // go too. The installed tray app goes with it, so that copy closes.
 func (a *app) uninstall(purge bool) error {
-	args := []string{"uninstall"}
-	if purge {
-		args = append(args, "--purge")
+	exe, err := a.cli()
+	if err != nil {
+		exe = "" // its own program is gone: see removal
 	}
-	if err := a.elevated(args...); err != nil {
+	if err := removal(exe, purge); err != nil {
 		return err
 	}
 	if !a.inFolder() {
 		go func() { time.Sleep(1200 * time.Millisecond); a.quit() }()
 	} else {
+		a.removed.Store(true) // see removeOwn
+		a.purged.Store(purge)
 		go func() { time.Sleep(2 * time.Second); a.refresh() }()
 	}
 	return nil
+}
+
+// removal removes AutoDPI through the permission prompt: with the program at
+// exe, or, when there is none (an antivirus took it), with the installed tray
+// app, which carries the same code. Whoever wants AutoDPI gone is not sent to
+// look for the folder it came from.
+//
+// The tray app also steps in when the program is there and Windows will not
+// start it (an antivirus holds it).
+func removal(exe string, purge bool) error {
+	err := removeWith(exe, purge)
+	if err == nil || errors.As(err, new(denied)) || errors.As(err, new(refused)) {
+		return err
+	}
+	tray := service.TrayPath(paths.Default())
+	if exe != "" && sysx.TrustedProgram(tray) == nil {
+		return removeWith("", purge)
+	}
+	if _, serr := os.Stat(tray); serr != nil && service.Describe() == "" {
+		return nil // nothing is left: it was removed meanwhile (asked for twice)
+	}
+	return err
+}
+
+// refused is a removal that ran and said why it could not finish.
+type refused struct{ error }
+
+func removeWith(exe string, purge bool) error {
+	f, err := os.CreateTemp("", "autodpi-uninstall-*.txt")
+	if err != nil {
+		return err
+	}
+	out := f.Name()
+	f.Close()
+	defer os.Remove(out)
+	args := []string{"logged", out, "uninstall"}
+	if exe == "" {
+		// Only the installed one: nobody else can have changed it.
+		exe = service.TrayPath(paths.Default())
+		if err := sysx.TrustedProgram(exe); err != nil {
+			return err
+		}
+		args = []string{"--remove", out}
+	}
+	if purge {
+		args = append(args, "--purge")
+	}
+	code, err := ui.RunElevated(exe, commandLine(args...), true)
+	if errors.Is(err, windows.ERROR_CANCELLED) {
+		return denied{errors.New(i18n.T("yönetici izni verilmedi; hiçbir şey değiştirilmedi", "administrator permission was not given; nothing was changed"))}
+	}
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return refused{errors.New(said(out, code))}
+	}
+	return nil
+}
+
+// runRemove is the elevated half of removal when the tray app does it.
+func runRemove(out string, purge bool) int {
+	service.OutFile = out
+	p := paths.Default()
+	if err := service.Uninstall(p, purge); err != nil {
+		_ = os.WriteFile(out, []byte(err.Error()), 0o600)
+		return 1
+	}
+	selfcheck.Sweep(p.Support, 0)
+	_ = os.Remove(out) // whoever asked may be gone with the rest
+	return 0
+}
+
+// removeOwn runs as this program ends. When AutoDPI was removed from the
+// window of an unpacked folder, that window was still using its browser data
+// in the user's profile: it goes now. Not when AutoDPI was installed again
+// in the meantime.
+func (a *app) removeOwn() {
+	if a.removed.Load() && service.Describe() == "" {
+		service.RemoveOwnTraces(a.purged.Load(), 8*time.Second)
+	}
 }
 
 // trial runs the service for five minutes without installing it: it stops by
@@ -425,33 +516,32 @@ func runUninstall() int {
 		}
 		// No copy: the removal still works, only without the last word.
 	}
-	exe := paths.Default().Installed
-	if _, err := os.Stat(exe); err != nil {
-		_, _ = tell("AutoDPI", i18n.T("AutoDPI bu bilgisayarda kurulu görünmüyor.", "AutoDPI does not seem to be installed on this computer."))
+	// The temp copy goes too, once it has ended, whatever the answer was.
+	defer func() {
+		if self, err := os.Executable(); err == nil && strings.EqualFold(filepath.Base(self), "autodpi-uninstall.exe") {
+			sysx.DeleteSoon(self, "")
+		}
+	}()
+	p := paths.Default()
+	exe := p.Installed
+	if sysx.TrustedProgram(exe) != nil {
+		exe = "" // the installed tray app removes the rest (removal)
+		if _, err := os.Stat(service.TrayPath(p)); err != nil {
+			_, _ = tell("AutoDPI", i18n.T("AutoDPI bu bilgisayarda kurulu görünmüyor.", "AutoDPI does not seem to be installed on this computer."))
+			return 1
+		}
+	}
+	if !askNo("AutoDPI", i18n.T("AutoDPI kaldırılsın mı?\n\nServis durdurulur ve kaldırılır, ağ ayarlarınız eski hâline döner.",
+		"Remove AutoDPI?\n\nThe service is stopped and removed, and your network settings go back to what they were.")) {
 		return 1
 	}
-	if !askNo("AutoDPI", i18n.T("AutoDPI kaldırılsın mı?\n\nServis durdurulur ve kaldırılır, ağ ayarlarınız eski hâline döner. Öğrenilen listeler sonraki bir kurulum için saklanır.",
-		"Remove AutoDPI?\n\nThe service is stopped and removed, and your network settings go back to what they were. The learned lists are kept for a later install.")) {
-		return 1
-	}
-	f, err := os.CreateTemp("", "autodpi-uninstall-*.txt")
-	if err != nil {
-		_, _ = tell("AutoDPI", err.Error())
-		return 1
-	}
-	out := f.Name()
-	f.Close()
-	defer os.Remove(out)
-	code, err := ui.RunElevated(exe, commandLine("logged", out, "uninstall"), true)
-	switch {
-	case errors.Is(err, windows.ERROR_CANCELLED):
+	purge := askNo("AutoDPI", i18n.T("Öğrenilen listeler, günlükler ve ayarlar da silinsin mi?\n\nEvet: AutoDPI'ın bu bilgisayarda tuttuğu her şey silinir.\nHayır: sonraki bir kurulum için saklanır.",
+		"Delete the learned lists, the logs and the settings too?\n\nYes: everything AutoDPI keeps on this computer is deleted.\nNo: they are kept for a later install."))
+	if err := removal(exe, purge); errors.As(err, new(denied)) {
 		_, _ = tell("AutoDPI", i18n.T("Yönetici izni verilmedi; AutoDPI kaldırılmadı.", "Administrator permission was not given; AutoDPI was not removed."))
 		return 1
-	case err != nil:
+	} else if err != nil {
 		_, _ = tell("AutoDPI", i18n.T("AutoDPI kaldırılamadı: ", "AutoDPI was not removed: ")+err.Error())
-		return 1
-	case code != 0:
-		_, _ = tell("AutoDPI", i18n.T("AutoDPI kaldırılamadı: ", "AutoDPI was not removed: ")+said(out, code))
 		return 1
 	}
 	// A tester never saw this box although the copy went on to delete
@@ -459,6 +549,9 @@ func runUninstall() int {
 	// a box is shown once more; the log, which the removal keeps, says what
 	// became of it.
 	msg := i18n.T("AutoDPI kaldırıldı. Ağ ayarlarınız eski hâline döndü.", "AutoDPI was removed. Your network settings are back to what they were.")
+	if purge {
+		msg = i18n.T("AutoDPI ve bütün verileri kaldırıldı. Ağ ayarlarınız eski hâline döndü.", "AutoDPI and all its data were removed. Your network settings are back to what they were.")
+	}
 	shown := time.Now()
 	r, err := tell("AutoDPI", msg)
 	if r == 0 || time.Since(shown) < 500*time.Millisecond {
@@ -469,12 +562,6 @@ func runUninstall() int {
 		fmt.Fprintf(f, "time=%s level=INFO msg=uninstalled message=%d after=%s err=%q\n",
 			time.Now().Format("2006-01-02T15:04:05.000-07:00"), r, time.Since(shown).Round(100*time.Millisecond), fmt.Sprint(err))
 		f.Close()
-	}
-	// The temp copy that did this goes too, once it has ended.
-	if self, err := os.Executable(); err == nil && strings.EqualFold(filepath.Base(self), "autodpi-uninstall.exe") {
-		cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/c", "ping -n 3 127.0.0.1 >nul & del /f /q "+syscall.EscapeArg(self))
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-		_ = cmd.Start()
 	}
 	return 0
 }
@@ -570,6 +657,8 @@ func (a *app) setupState() map[string]any {
 	}
 	installed := service.Describe() != ""
 	m := map[string]any{
+		// Removing works without the program itself (removal).
+		"remove":    err == nil || sysx.TrustedProgram(service.TrayPath(paths.Default())) == nil,
 		"error":     last,
 		"done":      done,
 		"setup":     err == nil,
@@ -582,7 +671,7 @@ func (a *app) setupState() map[string]any {
 		"report":  name,
 	}
 	if a.upd != nil && m["installed"] == true { // removed meanwhile: a plain setup again
-		m["update"], m["same"] = a.upd.have, a.upd.same
+		m["update"], m["same"], m["repair"] = a.upd.have, a.upd.same, a.upd.repair
 	}
 	return m
 }

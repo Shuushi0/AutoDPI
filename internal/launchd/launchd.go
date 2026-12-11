@@ -182,6 +182,9 @@ func Install(p paths.Set, self string) error {
 	// on its way out); after the last try, a job that is loaded is enough.
 	var out string
 	var berr error
+	// A job somebody disabled once (launchctl disable, unload -w, a tool that
+	// switches daemons off) cannot be bootstrapped at all until it is enabled.
+	_, _ = launchctl("enable", target())
 	for i := 0; i < 5; i++ {
 		if out, berr = launchctl("bootstrap", "system", paths.Plist); berr == nil {
 			break
@@ -196,7 +199,6 @@ func Install(p paths.Set, self string) error {
 		return fmt.Errorf(i18n.T("servis launchd'ye yüklenemedi (%v: %s). Dosyalar yerinde; aynı komutu yeniden çalıştırın, olmazsa bilgisayarı yeniden başlatıp bir daha deneyin",
 			"the service could not be loaded into launchd (%v: %s). The files are in place; run the same command again, and if that fails restart the computer and try once more"), err, out)
 	}
-	_, _ = launchctl("enable", target())
 	// RunAtLoad already started it; kickstart without -k only starts a job
 	// that is not running (with -k it killed the fresh instance and the
 	// network blinked twice during install).
@@ -254,6 +256,7 @@ func removeInstalled(p paths.Set, purge bool) error {
 	_ = os.Remove(p.Installed)
 	_ = os.RemoveAll(p.Bin)
 	_ = os.RemoveAll(p.Run)
+	_ = os.Remove(filepath.Join(p.Support, "app-staging")) // update.ReplaceTree's, empty by now
 	return nil
 }
 

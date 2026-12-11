@@ -170,8 +170,8 @@ func Evaluate(f Facts, watched []string) []Finding {
 		if loopbackDNSBlocked {
 			sev = Problem
 			title = fmt.Sprintf(i18n.T("%d alan adı tünel açıkken çözülmez (başka DNS aracı): %s", "%d names do not resolve while the tunnel is up (another DNS tool): %s"), len(names), sample(names, 3))
-			detail += i18n.T("Tünel açıkken bu sorgular kesilir ve bu siteler açılmaz. O aracı kapatıp kaldırın; kural kalırsa Remove-DnsClientNrptRule ile silin.",
-				"While the tunnel is up these queries are cut and those sites do not open. Close and remove that tool; if the rules stay, delete them with Remove-DnsClientNrptRule.")
+			detail += i18n.T("Tünel açıkken bu sorgular kesilir ve bu siteler açılmaz. O aracı kapatıp kaldırın; siteler yine açılmazsa GitHub'da bir sorun (issue) açın.",
+				"While the tunnel is up these queries are cut and those sites do not open. Close and remove that tool; if the sites still do not open, open an issue on GitHub.")
 		} else {
 			detail += i18n.T("Bu adlar AutoDPI'ın DNS'ini kullanmaz.", "These names do not use AutoDPI's DNS.")
 		}

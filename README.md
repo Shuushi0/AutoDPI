@@ -33,7 +33,8 @@ the clock. Open a site that was blocked: the first try may take a second longer,
 the list.
 
 To remove it: the shield → the power button → **Remove AutoDPI…**. "Remove, Keep the Lists" keeps the
-learned lists, the logs and the app for a later install; "Remove and Delete Everything" deletes them all.
+learned lists, the logs and the app for a later install; "Remove and Delete Everything" deletes them all,
+along with the app's settings and caches.
 If you drag the app to the Trash instead, AutoDPI notices within a few minutes and asks whether its
 service should be removed too.
 
@@ -48,7 +49,10 @@ service should be removed too.
 
 After the install AutoDPI lives in the notification area and the Start menu, and the folder can be
 deleted; a notification says where the icon is. To remove it: the tray window → the power button →
-**Remove AutoDPI…**, or Settings → Apps → AutoDPI → Uninstall (that one always keeps the learned lists).
+**Remove AutoDPI…**, or Settings → Apps → AutoDPI → Uninstall. Both ask whether to keep the learned
+lists, the logs and the settings for a later install or to delete everything. The service, the firewall
+rules and the sign-in entry go either way; deleting everything also deletes what AutoDPI keeps in your
+user folder. The Wintun driver stays, because some VPN programs use it too.
 If your antivirus puts one of the files in quarantine, do not turn the antivirus off: allow the AutoDPI
 folder in it, or open an issue. The window uses the Edge WebView2 runtime (part of Windows 11 and current
 Windows 10); without it the window cannot install AutoDPI and the settings page opens in the browser
@@ -184,8 +188,9 @@ file and are meant for developers.
 
 While AutoDPI is active the system's own DNS setting is not used: a DNS filter on the router, a Pi-hole
 or a provider's family filter does not apply until you pause or stop it. A filter that answers DoH on an
-IP address of its own (for example AdGuard's `94.140.14.14`) can go in DNS servers on the Settings tab;
-one that is reached only by a name or a personal link cannot.
+IP address of its own (for example AdGuard's `94.140.14.14`) can go in DNS servers on the Settings tab.
+Enter it alone: with several servers the first answer is used, whoever gives it. A filter that is reached
+only by a name or a personal link cannot be used.
 
 ## What it changes and keeps on your computer
 
@@ -204,14 +209,15 @@ and a firewall rule its capture program adds for itself. While it is active it a
 **What is kept.** The learned lists: the blocked sites it found, per network (named after your internet
 provider). The log (`/var/log/autodpi.log` on macOS, with `autodpi.crash.log` beside it; `autodpi.log` in
 the folder on Windows): the names of sites it repaired, could not open or looked at more closely, with
-the time; at most two files of 5 MB. Both can be read by administrators of the computer only. Clear them
-under Maintenance on the page; "Remove and Delete Everything" deletes them.
+the time; at most two files of 5 MB. Clear them under Maintenance on the page; "Remove and Delete
+Everything" deletes them.
 
 **What leaves the computer.** Nothing goes to the project (it has no server). AutoDPI asks Cloudflare (or
 the DNS servers you chose) for names, asks Cloudflare which public address you have and, through a DNS
 question that contains that address, which provider it belongs to (Team Cymru's public directory): that
 is how it tells one network from another. To spot a poisoned answer it also asks your network's own DNS
-servers about a few names. It asks GitHub whether there is a newer version.
+servers about a few names. It connects to the sites on the learned list now and then to see whether they
+are still blocked. It asks GitHub whether there is a newer version.
 
 **Checking a download.** Every release has a `SHA256SUMS` file with the SHA-256 of each download, and
 `SHA256SUMS.sig`, the project's signature over it. An installed AutoDPI checks both by itself before it
@@ -219,11 +225,12 @@ updates.
 
 ## Build from source
 
-Needs Go 1.27.4 or newer, the Xcode Command Line Tools (clang and swiftc), curl, zip and a network
-connection, on an Apple Silicon Mac (`scripts/release.sh` also runs the tests and `govulncheck`, and
-stops when a test fails or a published vulnerability is found). Everything the daemon embeds is pinned
-and checksum-verified: sing-box 1.14.4 is built from source with only the parts AutoDPI uses and our own
-fixes (`tools/singbox`, `tools/singbox/patches`), byedpi 0.17.3 from its release tarball.
+Needs Go 1.27.5 or newer, the Xcode Command Line Tools (clang and swiftc), curl, zip and a network
+connection, and mingw-w64 for the Windows programs, on an Apple Silicon Mac (`scripts/release.sh` also
+runs the tests and `govulncheck`, and stops when a test fails or a published vulnerability is found).
+Everything the daemon embeds is pinned and checksum-verified: sing-box 1.14.4 is built from source with
+only the parts AutoDPI uses and our own fixes (`tools/singbox`, `tools/singbox/patches`), byedpi 0.17.3
+from its release tarball, also with our own fix (`tools/byedpi/patches`).
 
 ```bash
 scripts/release.sh              # dist/release: AutoDPI-dev.dmg, the macOS and Windows zips, SHA256SUMS

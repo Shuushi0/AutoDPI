@@ -2,7 +2,6 @@ package netx
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Shuushi0/AutoDPI/internal/dohtest"
 )
 
 // blackhole is a TCP relay whose existing connections can be made to swallow
@@ -78,8 +79,7 @@ func (b *blackhole) serve() {
 // one, or keep sending into the dead one?
 func TestRegressDoHPoolAfterSilentDeath(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, `{"Status":0,"Answer":[{"type":1,"data":"93.184.215.14"}]}`)
+		dohtest.A(w, r, "93.184.215.14")
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
@@ -150,8 +150,7 @@ func TestRegressDoHPoolAfterSilentDeath(t *testing.T) {
 // that works is kept, not closed under the other lookups using it.
 func TestACancelledLookupKeepsTheConnection(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/dns-json")
-		_, _ = io.WriteString(w, `{"Status":0,"Answer":[{"type":1,"data":"93.184.215.14"}]}`)
+		dohtest.A(w, r, "93.184.215.14")
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()

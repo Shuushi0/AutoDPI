@@ -120,7 +120,7 @@ func TestAHelperThatCannotBeStartedIsNoVerdict(t *testing.T) {
 
 func TestSweepRemovesOnlyOldLeftovers(t *testing.T) {
 	base := t.TempDir()
-	old, fresh, other := filepath.Join(base, Prefix+"111"), filepath.Join(base, Prefix+"222"), filepath.Join(base, "bin")
+	old, fresh, other := filepath.Join(base, oldPrefix+"111"), filepath.Join(base, Prefix+"222"), filepath.Join(base, "bin")
 	for _, d := range []string{old, fresh, other} {
 		if err := os.MkdirAll(filepath.Join(d, "bin"), 0o755); err != nil {
 			t.Fatal(err)

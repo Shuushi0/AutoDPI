@@ -139,7 +139,7 @@ func TestReviewReplaceTreeVersusDaemonStartCleanup(t *testing.T) {
 		}
 		return orig(name, perm)
 	}
-	err := ReplaceTree(src, AppPath)
+	err := ReplaceTree(r.p, src, AppPath, 0)
 	fsMkdirAll = orig
 	var have []string
 	for _, f := range []string{"/Contents/Info.plist", "/Contents/MacOS/app", "/Contents/v"} {

@@ -2,12 +2,13 @@ package netx
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Shuushi0/AutoDPI/internal/dohtest"
 )
 
 // slowDoH is an HTTPS (HTTP/2) DoH server that answers after delay, built
@@ -22,7 +23,7 @@ func slowDoH(t *testing.T, delay time.Duration) (*DoH, *atomic.Int32) {
 		case <-r.Context().Done():
 			return
 		}
-		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"data":"192.0.2.7"}]}`)
+		dohtest.A(w, r, "192.0.2.7")
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()

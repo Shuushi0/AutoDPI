@@ -111,7 +111,7 @@ enum UpdateFollower {
         let d = UserDefaults.standard
         let seen = d.string(forKey: seenKey) ?? ""
         if !st.version.isEmpty, st.version != seen {
-            if !seen.isEmpty, newer(st.version, than: seen) {
+            if !seen.isEmpty, AppVersion.isNewer(st.version, than: seen) {
                 notify(loc("AutoDPI güncellendi", "AutoDPI was updated"), loc("Sürüm \(st.version) çalışıyor.", "Version \(st.version) is running."))
             }
             d.set(st.version, forKey: seenKey)
@@ -151,10 +151,6 @@ enum UpdateFollower {
         // app back in it, and the page itself went away.
         SettingsLauncher.shared.detach()
         NSApp.terminate(nil)
-    }
-
-    static func newer(_ a: String, than b: String) -> Bool {
-        a.compare(b, options: .numeric) == .orderedDescending
     }
 
     private static func notify(_ title: String, _ body: String) {
@@ -230,7 +226,7 @@ struct UpdateBanner: View {
 /// part.
 enum AppVersion {
     static func parts(_ v: String) -> [Int] {
-        v.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
+        v.prefix { $0 != "-" }.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
     }
 
     static func isNewer(_ a: String, than b: String) -> Bool {
@@ -239,7 +235,16 @@ enum AppVersion {
             let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
             if p != q { return p > q }
         }
-        return false
+        // The same numbers: a release is newer than its candidates
+        // ("0.2.4" than "0.2.4-rc"), as in the service's own order
+        // (update.Compare).
+        let s = suffix(a), t = suffix(b)
+        if s.isEmpty || t.isEmpty { return s.isEmpty && !t.isEmpty }
+        return s.compare(t, options: .numeric) == .orderedDescending
+    }
+
+    private static func suffix(_ v: String) -> Substring {
+        v.firstIndex(of: "-").map { v[v.index(after: $0)...] } ?? ""
     }
 
     /// The version this app is, and with it the service program it carries.

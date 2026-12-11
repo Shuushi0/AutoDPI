@@ -215,7 +215,7 @@ enum DaemonError: Error, Equatable {
     var message: String {
         switch self {
         case .notRunning: return loc("Servis çalışmıyor", "The service is not running")
-        case .denied: return loc("Kontrol soketine erişim izni yok", "No permission to use the control socket")
+        case .denied: return loc("Bu hesap AutoDPI'ı yönetemez", "This account cannot manage AutoDPI")
         case .io(let s): return loc("Bağlantı hatası: \(s)", "Connection error: \(s)")
         case .daemon(let s): return s
         case .decode(let s): return loc("Yanıt okunamadı: \(s)", "Unreadable reply: \(s)")
@@ -225,7 +225,7 @@ enum DaemonError: Error, Equatable {
     var detail: String {
         switch self {
         case .notRunning(let p): return loc("Soket bulunamadı: \(p)", "Socket not found: \(p)")
-        case .denied(let p): return loc("\(p) soketine yalnızca root ve admin grubu erişebilir.", "Only root and the admin group may use the \(p) socket.")
+        case .denied: return loc("AutoDPI bu Mac'te bütün hesaplar için çalışır. Durumunu yalnızca yönetici hesapları görebilir ve değiştirebilir.", "AutoDPI works for every account on this Mac. Only administrator accounts can see its state and change it.")
         case .io(let s), .daemon(let s), .decode(let s): return s
         }
     }

@@ -38,7 +38,7 @@ func TestArea4_DescribeReportsTheJobsOwnState(t *testing.T) {
 }
 
 func TestArea4_Constants(t *testing.T) {
-	if !strings.Contains(InstallHint(), "sudo") || Kind() == "" {
+	if !strings.Contains(InstallHint(), "Kur'a") || Kind() == "" {
 		t.Error("hint/kind empty")
 	}
 	if LogPath(paths.Set{}) != "/var/log/autodpi.log" {

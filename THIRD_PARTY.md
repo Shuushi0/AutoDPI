@@ -13,10 +13,10 @@ The release archives contain the programs below; each part keeps its own license
 
 | Component | Version | License | Source |
 |---|---|---|---|
-| [Go](https://go.dev) standard library and runtime | 1.27.4 | BSD-3-Clause (text below) | the Go distribution |
-| golang.org/x/net, golang.org/x/sys | v0.62.0, v0.49.0 | BSD-3-Clause (the Go text below) | `go.mod` |
+| [Go](https://go.dev) standard library and runtime | 1.27.5 | BSD-3-Clause (text below) | the Go distribution |
+| golang.org/x/net, golang.org/x/sys | v0.64.0, v0.50.0 | BSD-3-Clause (the Go text below) | `go.mod` |
 | [sing-box](https://github.com/SagerNet/sing-box) | 1.14.4 | GPL-3.0-or-later, with the upstream clause that derivative works may not use its name | built from source by `scripts/build-singbox.sh` with `tools/singbox/` (pinned in `go.mod`/`go.sum`); its own dependencies are listed below |
-| [byedpi](https://github.com/hufrea/byedpi) (`ciadpi`) | 0.17.3 | MIT (text below) | built from the upstream tag by `scripts/fetch-bins.sh`; the Windows build is the upstream release |
+| [byedpi](https://github.com/hufrea/byedpi) (`ciadpi`) | 0.17.3 | MIT (text below) | built from the upstream source by `scripts/build-byedpi.sh` with AutoDPI's changes (`tools/byedpi/patches`), for macOS and Windows |
 | [fyne.io/systray](https://github.com/fyne-io/systray) (Windows tray app only) | v1.12.2 | Apache-2.0 (text below) | `go.mod` |
 | [godbus/dbus](https://github.com/godbus/dbus) (Windows tray app only, through systray) | v5.1.0 | BSD-2-Clause (text below) | `go.mod` |
 | [go-webview2](https://github.com/jchv/go-webview2) (Windows tray app only) | v0.0.0-20260205173254-56598839c808 | MIT (text below) | `go.mod` |
@@ -28,23 +28,28 @@ source is this repository plus the pinned upstream sources named here.
 
 ## Inside the sing-box binaries
 
-sing-box is a Go program. The build here is `tools/singbox/main.go`: the unchanged sing-box source used as
-a library, with only the protocols AutoDPI configures registered, so the rest of sing-box is not in the
-binary. It links the modules below (versions as pinned in `tools/singbox/go.sum`; a few are newer than
-sing-box 1.14.4 itself asks for, where the older version has a published vulnerability). Each module's
-license text is in its source at that version.
+sing-box is a Go program. The build here is `tools/singbox/main.go`: the sing-box source with AutoDPI's
+changes (`tools/singbox/patches`), used as a library, with only the protocols AutoDPI configures
+registered, so the rest of sing-box is not in the binary. It links the modules below (versions as pinned
+in `tools/singbox/go.sum`; a few are newer than sing-box 1.14.4 itself asks for, where the older version
+has a published vulnerability). Each module's license text is in its source at that version.
 
 On Windows, sing-box.exe also carries **wintun.dll 0.14.1** (Wintun, Copyright © 2018-2021 WireGuard
 LLC), embedded by sing-tun and extracted at run time to create the TUN adapter. The prebuilt Wintun DLL
 is distributed under WireGuard LLC's prebuilt-binaries license (see https://www.wintun.net/), which
 allows it to be shipped unmodified inside software that uses it.
 
+On Windows, sing-box.exe also carries the packet driver **WinDivert64.sys 2.2.2**
+(https://github.com/basil00/WinDivert), unmodified, which `tlsspoof` uses. WinDivert is offered under the
+LGPL v3 or the GPL v2; it is distributed here under the GNU Lesser General Public License v3 (text below,
+together with the GPL v3 in `LICENSE`).
+
 | Module | Version | License |
 |---|---|---|
 | github.com/database64128/netx-go (macOS only) | v0.1.1 | BSD-3-Clause |
 | github.com/database64128/tfo-go/v2 | v2.3.2 | MIT |
 | github.com/fsnotify/fsnotify | v1.9.0 | BSD-3-Clause |
-| github.com/go-chi/chi/v5 | v5.3.0 | MIT |
+| github.com/go-chi/chi/v5 | v5.5.0 | MIT |
 | github.com/go-ole/go-ole (Windows only) | v1.3.0 | MIT |
 | github.com/gofrs/uuid/v5 | v5.5.1 | MIT |
 | github.com/google/btree | v1.1.3 | Apache-2.0 |
@@ -65,13 +70,13 @@ allows it to be shipped unmodified inside software that uses it.
 | go.uber.org/multierr | v1.11.0 | MIT |
 | go.uber.org/zap | v1.27.1 | MIT |
 | go4.org/netipx | v0.0.0-20231129151722-fdeea329fbba | BSD-3-Clause |
-| golang.org/x/crypto | v0.58.0 | BSD-3-Clause |
+| golang.org/x/crypto | v0.60.0 | BSD-3-Clause |
 | golang.org/x/exp | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause |
-| golang.org/x/mod | v0.41.0 | BSD-3-Clause |
-| golang.org/x/net | v0.62.0 | BSD-3-Clause |
-| golang.org/x/sync | v0.24.0 | BSD-3-Clause |
-| golang.org/x/sys | v0.49.0 | BSD-3-Clause |
-| golang.org/x/text | v0.43.0 | BSD-3-Clause |
+| golang.org/x/mod | v0.42.0 | BSD-3-Clause |
+| golang.org/x/net | v0.64.0 | BSD-3-Clause |
+| golang.org/x/sync | v0.25.0 | BSD-3-Clause |
+| golang.org/x/sys | v0.50.0 | BSD-3-Clause |
+| golang.org/x/text | v0.44.0 | BSD-3-Clause |
 | golang.org/x/time | v0.15.0 | BSD-3-Clause |
 | golang.zx2c4.com/wintun (Windows only) | v0.0.0-20230126152724-0fa3db229ce2 | MIT |
 
@@ -428,3 +433,173 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+## WinDivert license (LGPL-3.0)
+
+```
+                   GNU LESSER GENERAL PUBLIC LICENSE
+                       Version 3, 29 June 2007
+
+ Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+
+  This version of the GNU Lesser General Public License incorporates
+the terms and conditions of version 3 of the GNU General Public
+License, supplemented by the additional permissions listed below.
+
+  0. Additional Definitions.
+
+  As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the GNU
+General Public License.
+
+  "The Library" refers to a covered work governed by this License,
+other than an Application or a Combined Work as defined below.
+
+  An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+  A "Combined Work" is a work produced by combining or linking an
+Application with the Library.  The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+  The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the Linked Version.
+
+  The "Corresponding Application Code" for a Combined Work means the
+object code and/or source code for the Application, including any data
+and utility programs needed for reproducing the Combined Work from the
+Application, but excluding the System Libraries of the Combined Work.
+
+  1. Exception to Section 3 of the GNU GPL.
+
+  You may convey a covered work under sections 3 and 4 of this License
+without being bound by section 3 of the GNU GPL.
+
+  2. Conveying Modified Versions.
+
+  If you modify a copy of the Library, and, in your modifications, a
+facility refers to a function or data to be supplied by an Application
+that uses the facility (other than as an argument passed when the
+facility is invoked), then you may convey a copy of the modified
+version:
+
+   a) under this License, provided that you make a good faith effort to
+   ensure that, in the event an Application does not supply the
+   function or data, the facility still operates, and performs
+   whatever part of its purpose remains meaningful, or
+
+   b) under the GNU GPL, with none of the additional permissions of
+   this License applicable to that copy.
+
+  3. Object Code Incorporating Material from Library Header Files.
+
+  The object code form of an Application may incorporate material from
+a header file that is part of the Library.  You may convey such object
+code under terms of your choice, provided that, if the incorporated
+material is not limited to numerical parameters, data structure
+layouts and accessors, or small macros, inline functions and templates
+(ten or fewer lines in length), you do both of the following:
+
+   a) Give prominent notice with each copy of the object code that the
+   Library is used in it and that the Library and its use are
+   covered by this License.
+
+   b) Accompany the object code with a copy of the GNU GPL and this license
+   document.
+
+  4. Combined Works.
+
+  You may convey a Combined Work under terms of your choice that,
+taken together, effectively do not restrict modification of the
+portions of the Library contained in the Combined Work and reverse
+engineering for debugging such modifications, if you also do each of
+the following:
+
+   a) Give prominent notice with each copy of the Combined Work that
+   the Library is used in it and that the Library and its use are
+   covered by this License.
+
+   b) Accompany the Combined Work with a copy of the GNU GPL and this license
+   document.
+
+   c) For a Combined Work that displays copyright notices during
+   execution, include the copyright notice for the Library among
+   these notices, as well as a reference directing the user to the
+   copies of the GNU GPL and this license document.
+
+   d) Do one of the following:
+
+       0) Convey the Minimal Corresponding Source under the terms of this
+       License, and the Corresponding Application Code in a form
+       suitable for, and under terms that permit, the user to
+       recombine or relink the Application with a modified version of
+       the Linked Version to produce a modified Combined Work, in the
+       manner specified by section 6 of the GNU GPL for conveying
+       Corresponding Source.
+
+       1) Use a suitable shared library mechanism for linking with the
+       Library.  A suitable mechanism is one that (a) uses at run time
+       a copy of the Library already present on the user's computer
+       system, and (b) will operate properly with a modified version
+       of the Library that is interface-compatible with the Linked
+       Version.
+
+   e) Provide Installation Information, but only if you would otherwise
+   be required to provide such information under section 6 of the
+   GNU GPL, and only to the extent that such information is
+   necessary to install and execute a modified version of the
+   Combined Work produced by recombining or relinking the
+   Application with a modified version of the Linked Version. (If
+   you use option 4d0, the Installation Information must accompany
+   the Minimal Corresponding Source and Corresponding Application
+   Code. If you use option 4d1, you must provide the Installation
+   Information in the manner specified by section 6 of the GNU GPL
+   for conveying Corresponding Source.)
+
+  5. Combined Libraries.
+
+  You may place library facilities that are a work based on the
+Library side by side in a single library together with other library
+facilities that are not Applications and are not covered by this
+License, and convey such a combined library under terms of your
+choice, if you do both of the following:
+
+   a) Accompany the combined library with a copy of the same work based
+   on the Library, uncombined with any other library facilities,
+   conveyed under the terms of this License.
+
+   b) Give prominent notice with the combined library that part of it
+   is a work based on the Library, and explaining where to find the
+   accompanying uncombined form of the same work.
+
+  6. Revised Versions of the GNU Lesser General Public License.
+
+  The Free Software Foundation may publish revised and/or new versions
+of the GNU Lesser General Public License from time to time. Such new
+versions will be similar in spirit to the present version, but may
+differ in detail to address new problems or concerns.
+
+  Each version is given a distinguishing version number. If the
+Library as you received it specifies that a certain numbered version
+of the GNU Lesser General Public License "or any later version"
+applies to it, you have the option of following the terms and
+conditions either of that published version or of any later version
+published by the Free Software Foundation. If the Library as you
+received it does not specify a version number of the GNU Lesser
+General Public License, you may choose any version of the GNU Lesser
+General Public License ever published by the Free Software Foundation.
+
+  If the Library as you received it specifies that a proxy can decide
+whether future versions of the GNU Lesser General Public License shall
+apply, that proxy's public statement of acceptance of any version is
+permanent authorization for you to choose that version for the
+Library.
+```

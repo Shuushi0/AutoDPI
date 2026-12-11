@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Shuushi0/AutoDPI/internal/dohtest"
 	"github.com/Shuushi0/AutoDPI/internal/netx"
 )
 
@@ -22,7 +23,7 @@ func slowResolver(t *testing.T, delay time.Duration) *netx.DoH {
 		case <-r.Context().Done():
 			return
 		}
-		fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"data":"192.0.2.7"}]}`)
+		dohtest.A(w, r, "192.0.2.7")
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()

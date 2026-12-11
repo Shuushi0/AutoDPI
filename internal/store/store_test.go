@@ -331,7 +331,7 @@ func TestMigrationFromVersion1(t *testing.T) {
 	if err != nil || string(b) != v1State {
 		t.Fatalf("backup: err=%v, identical=%v", err, string(b) == v1State)
 	}
-	if fi, _ := os.Stat(p + ".v1"); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(p + ".v1"); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("backup mode %v", fi.Mode().Perm())
 	}
 	var raw struct {
@@ -355,7 +355,7 @@ func TestMigrationFromVersion1(t *testing.T) {
 			}
 		}
 	}
-	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(p); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("state mode %v", fi.Mode().Perm())
 	}
 

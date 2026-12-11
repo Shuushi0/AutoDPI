@@ -50,13 +50,13 @@ func TestArea2_DoHServerWithPortFormsValidURL(t *testing.T) {
 
 func TestArea2_DoHBadBodiesFailOver(t *testing.T) {
 	for name, h := range map[string]func(http.ResponseWriter, *http.Request){
-		"garbage":    func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>captive portal</html>") },
-		"empty":      func(w http.ResponseWriter, _ *http.Request) {},
-		"truncated":  func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"Status":0,"Answer":[{"type":1,"da`) },
-		"wrong type": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"Status":"0"}`) },
-		"http 500":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) },
-		"servfail":   rcode(2),
-		"refused":    rcode(5),
+		"garbage":   func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>captive portal</html>") },
+		"empty":     func(w http.ResponseWriter, _ *http.Request) {},
+		"truncated": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "\x00\x00\x81\x80\x00\x01") },
+		"json":      func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"Status":0}`) },
+		"http 500":  func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) },
+		"servfail":  rcode(2),
+		"refused":   rcode(5),
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad, good := newFakeDoH(t, h), newFakeDoH(t, answerA("192.0.2.9"))

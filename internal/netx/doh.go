@@ -3,17 +3,19 @@ package netx
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // DefaultDoHServers are the resolvers used when none are configured. They are
@@ -22,7 +24,10 @@ import (
 // does not take DNS down.
 var DefaultDoHServers = []string{"1.1.1.1", "1.0.0.1"}
 
-// DoH is a tiny DNS-over-HTTPS client speaking Cloudflare's JSON dialect. It
+// DoH is a tiny DNS-over-HTTPS client. It speaks the wire format of RFC 8484,
+// as sing-box does: Cloudflare's JSON dialect, which it used to speak, is
+// refused by Quad9, Google and AdGuard, and with one of those as the only
+// server the health check failed for good and the capture never engaged. It
 // dials through the physical interface, so it keeps working while our TUN is up
 // and never loops back into sing-box.
 //
@@ -168,11 +173,6 @@ func CleanServers(in []string) []string {
 	return out
 }
 
-type dohAnswer struct {
-	Type int    `json:"type"`
-	Data string `json:"data"`
-}
-
 // definitive marks an answer from a resolver that is final (NXDOMAIN, no
 // records): asking another server would only repeat it, so it ends failover.
 type definitive struct{ error }
@@ -242,23 +242,44 @@ func (d *DoH) each(ctx context.Context, wait time.Duration, fn func(ctx context.
 	return errors.Join(errs...)
 }
 
-func (d *DoH) query(ctx context.Context, name, typ string, wait time.Duration) ([]dohAnswer, error) {
-	var ans []dohAnswer
-	err := d.each(ctx, wait, func(ctx context.Context, base string) error {
+func (d *DoH) query(ctx context.Context, name string, typ dnsmessage.Type, wait time.Duration) ([]dnsmessage.Resource, error) {
+	q, err := question(name, typ)
+	if err != nil {
+		return nil, err
+	}
+	var ans []dnsmessage.Resource
+	err = d.each(ctx, wait, func(ctx context.Context, base string) error {
 		var err error
-		ans, err = d.queryOne(ctx, base, name, typ)
+		ans, err = d.queryOne(ctx, base, name, q)
 		return err
 	})
 	return ans, err
 }
 
-func (d *DoH) queryOne(ctx context.Context, base, name, typ string) ([]dohAnswer, error) {
-	q := url.Values{"name": {name}, "type": {typ}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/dns-query?"+q.Encode(), nil)
+// question is the query for name in the form the URL carries it. The ID is 0
+// (RFC 8484, 4.1), so that the same question is the same URL.
+func question(name string, typ dnsmessage.Type) (string, error) {
+	n, err := dnsmessage.NewName(strings.TrimSuffix(name, ".") + ".")
+	if err != nil {
+		return "", fmt.Errorf("doh: %q: %w", name, err)
+	}
+	m := dnsmessage.Message{
+		Header:    dnsmessage.Header{RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: n, Type: typ, Class: dnsmessage.ClassINET}},
+	}
+	b, err := m.Pack()
+	if err != nil {
+		return "", fmt.Errorf("doh: %q: %w", name, err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func (d *DoH) queryOne(ctx context.Context, base, name, q string) ([]dnsmessage.Resource, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/dns-query?dns="+q, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/dns-json")
+	req.Header.Set("Accept", "application/dns-message")
 	resp, err := d.Client.Do(req)
 	if err != nil {
 		return nil, err
@@ -267,21 +288,61 @@ func (d *DoH) queryOne(ctx context.Context, base, name, typ string) ([]dohAnswer
 	if resp.StatusCode != http.StatusOK {
 		return nil, answered{fmt.Errorf("doh: HTTP %d", resp.StatusCode)}
 	}
-	var body struct {
-		Status int         `json:"Status"`
-		Answer []dohAnswer `json:"Answer"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10)) // a DNS message is no longer than that
+	if err != nil {
 		return nil, err
 	}
-	switch body.Status {
-	case 0:
-	case 3: // NXDOMAIN: the name does not exist, whoever is asked
-		return nil, definitive{fmt.Errorf("doh: rcode %d for %s", body.Status, name)}
-	default: // SERVFAIL, REFUSED...: another resolver may do better
-		return nil, answered{fmt.Errorf("doh: rcode %d for %s", body.Status, name)}
+	code, ans, err := answers(b)
+	if err != nil {
+		return nil, fmt.Errorf("doh: the reply is not a DNS answer: %w", err)
 	}
-	return body.Answer, nil
+	switch code {
+	case dnsmessage.RCodeSuccess:
+	case dnsmessage.RCodeNameError: // NXDOMAIN: the name does not exist, whoever is asked
+		return nil, definitive{fmt.Errorf("doh: rcode %d for %s", code, name)}
+	default: // SERVFAIL, REFUSED...: another resolver may do better
+		return nil, answered{fmt.Errorf("doh: rcode %d for %s", code, name)}
+	}
+	return ans, nil
+}
+
+// answers reads what a lookup needs from a DNS message: the result code and
+// the address and text records. Not the rest: one record that the parser does
+// not take (a zone's mailbox name with a dot in it, which is allowed) would
+// turn a plain "no such name" into a broken reply.
+func answers(b []byte) (dnsmessage.RCode, []dnsmessage.Resource, error) {
+	var p dnsmessage.Parser
+	h, err := p.Start(b)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !h.Response {
+		return 0, nil, errors.New("not a response")
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		return 0, nil, err
+	}
+	var out []dnsmessage.Resource
+	for {
+		rh, err := p.AnswerHeader()
+		if errors.Is(err, dnsmessage.ErrSectionDone) {
+			return h.RCode, out, nil
+		}
+		if err != nil {
+			return 0, nil, err
+		}
+		if rh.Type != dnsmessage.TypeA && rh.Type != dnsmessage.TypeTXT {
+			if err := p.SkipAnswer(); err != nil {
+				return 0, nil, err
+			}
+			continue
+		}
+		r, err := p.Answer()
+		if err != nil {
+			return 0, nil, err
+		}
+		out = append(out, r)
+	}
 }
 
 // LookupIPv4 returns the A records for name.
@@ -292,17 +353,14 @@ func (d *DoH) LookupIPv4(ctx context.Context, name string) ([]netip.Addr, error)
 // LookupIPv4Within is LookupIPv4 giving each server up to wait, for a caller
 // that has seen the line answer slowly.
 func (d *DoH) LookupIPv4Within(ctx context.Context, name string, wait time.Duration) ([]netip.Addr, error) {
-	ans, err := d.query(ctx, name, "A", wait)
+	ans, err := d.query(ctx, name, dnsmessage.TypeA, wait)
 	if err != nil {
 		return nil, err
 	}
 	var out []netip.Addr
 	for _, a := range ans {
-		if a.Type != 1 {
-			continue
-		}
-		if ip, err := netip.ParseAddr(a.Data); err == nil {
-			out = append(out, ip)
+		if r, ok := a.Body.(*dnsmessage.AResource); ok {
+			out = append(out, netip.AddrFrom4(r.A))
 		}
 	}
 	if len(out) == 0 {
@@ -311,16 +369,16 @@ func (d *DoH) LookupIPv4Within(ctx context.Context, name string, wait time.Durat
 	return out, nil
 }
 
-// LookupTXT returns the TXT strings for name with their quotes removed.
+// LookupTXT returns the TXT records for name, the strings of each joined.
 func (d *DoH) LookupTXT(ctx context.Context, name string) ([]string, error) {
-	ans, err := d.query(ctx, name, "TXT", 0)
+	ans, err := d.query(ctx, name, dnsmessage.TypeTXT, 0)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
 	for _, a := range ans {
-		if a.Type == 16 {
-			out = append(out, strings.Trim(a.Data, `"`))
+		if r, ok := a.Body.(*dnsmessage.TXTResource); ok {
+			out = append(out, strings.Join(r.TXT, ""))
 		}
 	}
 	return out, nil

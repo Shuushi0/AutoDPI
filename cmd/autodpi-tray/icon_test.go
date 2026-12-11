@@ -1,11 +1,16 @@
 package main
 
 import (
+	"crypto/md5"
 	"encoding/binary"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/Shuushi0/AutoDPI/internal/service"
 )
 
 func TestTrayIconIsAValidICO(t *testing.T) {
@@ -27,6 +32,15 @@ func TestTrayIconIsAValidICO(t *testing.T) {
 			if h := int32(le.Uint32(b[off+8:])); h != int32(2*n) {
 				t.Fatalf("%s %dpx: DIB height %d, want %d", state, n, h, 2*n)
 			}
+		}
+	}
+}
+
+// A removal finds the icon library's copies in the temporary folder by name.
+func TestTrayIconsAreKnownToTheRemoval(t *testing.T) {
+	for state := range looks {
+		if sum := fmt.Sprintf("%x", md5.Sum(trayIcon(state))); !slices.Contains(service.TrayIcons, sum) {
+			t.Errorf("%s: add %q to service.TrayIcons", state, sum)
 		}
 	}
 }

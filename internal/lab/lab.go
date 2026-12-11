@@ -84,7 +84,7 @@ func waitListening(port int) error {
 func Run(ctx context.Context, o Options) error {
 	if !o.Force {
 		if ifc, found := netx.ForeignTunnel(singbox.TunIP); found {
-			return fmt.Errorf(i18n.T("başka bir tünel (%s) trafiği yakalıyor (WARP/VPN?). Bu bağlıyken ölçüm anlamsız; kapatıp tekrar deneyin (ya da --force)", "another tunnel (%s) captures the traffic (WARP/VPN?). Measuring through it means nothing; turn it off and try again (or --force)"), ifc)
+			return fmt.Errorf(i18n.T("başka bir tünel (%s) trafiği yakalıyor (WARP/VPN?). Bu bağlıyken ölçüm anlamsız; kapatıp tekrar deneyin", "another tunnel (%s) captures the traffic (WARP/VPN?). Measuring through it means nothing; turn it off and try again"), ifc)
 		}
 	}
 	dial := &netx.Dialer{Timeout: 6 * time.Second}

@@ -91,6 +91,9 @@ final class AppStore: ObservableObject {
     /// A preview store: the panel's own refresh on appearing read the real
     /// service of the Mac the screenshots were made on.
     private var frozen = false
+    private var previewDNSLeft = false
+    /// The service has answered this copy of the app, if only with a refusal.
+    private var sawService = false
     /// AUTODPI_TRACE=1 logs popover visibility changes and each poll to stderr (testing aid).
     static let trace = ProcessInfo.processInfo.environment["AUTODPI_TRACE"] == "1"
 
@@ -124,12 +127,36 @@ final class AppStore: ObservableObject {
 
     var isPaused: Bool { state == .paused }
 
+    /// The service answers, but not to this account: only administrators may
+    /// use its socket.
+    var isDenied: Bool {
+        if case .denied? = connectionError { return true }
+        return false
+    }
+
+    /// Where the service keeps the user's DNS setting while it holds it.
+    nonisolated static let dnsSaved = "/Library/Application Support/AutoDPI/dns-saved.json"
+
+    /// Nothing is installed or running, and the DNS setting of a trial that
+    /// was cut short (the Mac was shut down in the middle of it) was never
+    /// put back: macOS does not let it be changed during a shutdown, and an
+    /// installed service puts it right at its next start. Here there is none.
+    var dnsLeftBehind: Bool {
+        if frozen { return previewDNSLeft }
+        // Not once this copy has seen the service: a trial that ends puts the
+        // setting back a moment after it stops answering. After a shutdown
+        // the app was started anew.
+        guard !sawService, case .notRunning? = connectionError, !serviceInstalled, canBrake, trialStarting == nil, !busy else { return false }
+        return FileManager.default.fileExists(atPath: Self.dnsSaved)
+    }
+
     /// The state in a word, as the header shows it. A service that is not
     /// installed is not "unreachable": there is nothing to reach yet.
     var stateTitle: String {
         if state == .unreachable, case .notRunning? = connectionError {
             return serviceInstalled ? loc("Kapalı", "Off") : loc("Kurulu değil", "Not installed")
         }
+        if isDenied { return loc("Çalışıyor", "Running") }
         return state.title
     }
 
@@ -197,6 +224,7 @@ final class AppStore: ObservableObject {
 
         switch result {
         case .success(let (st, lg, ls)):
+            sawService = true
             UpdateFollower.follow(st)
             SettingsLauncher.shared.closeIfOutdated()
             noteTrial(st)
@@ -212,6 +240,7 @@ final class AppStore: ObservableObject {
             }
             if connectionError != nil { connectionError = nil }
         case .failure(let e):
+            if case .denied = e { sawService = true }
             if connectionError != e { connectionError = e }
             if e.isUnreachable {
                 noteTrial(nil)
@@ -327,8 +356,9 @@ final class AppStore: ObservableObject {
             // bootstrap first: the emergency brake takes the job out of
             // launchd (bootout), and kickstart alone then finds nothing to
             // start. When the job is still loaded, bootstrap fails and that
-            // is fine.
-            let cmd = "/bin/launchctl bootstrap system \(AppStore.shellWord(AppStore.plistPath)) 2>/dev/null; /bin/launchctl kickstart system/\(AppStore.serviceLabel)"
+            // is fine. enable before both: a job that was disabled once can
+            // be neither loaded nor started.
+            let cmd = "/bin/launchctl enable system/\(AppStore.serviceLabel); /bin/launchctl bootstrap system \(AppStore.shellWord(AppStore.plistPath)) 2>/dev/null; /bin/launchctl kickstart system/\(AppStore.serviceLabel)"
             let err: String? = await Task.detached { AppStore.runAdmin(cmd) }.value
             guard let self else { return }
             if let err { self.showActionError(err) }
@@ -407,6 +437,15 @@ final class AppStore: ObservableObject {
     /// Where install puts this app.
     nonisolated static let installedApp = "/Applications/AutoDPI.app"
 
+    /// Whether the app in /Applications is the build this copy is. Read from
+    /// its file: Bundle keeps what it read the first time.
+    nonisolated static var isInPlace: Bool {
+        let there = NSDictionary(contentsOfFile: installedApp + "/Contents/Info.plist")
+        return ["CFBundleShortVersionString", "CFBundleVersion"].allSatisfy {
+            there?[$0] as? String == Bundle.main.infoDictionary?[$0] as? String
+        }
+    }
+
     var canInstall: Bool { Self.bundledProgram != nil }
 
     /// Where a trial keeps its copy of the program while it runs (the
@@ -444,10 +483,14 @@ final class AppStore: ObservableObject {
             self.trialStarting = Date()
             for _ in 0..<50 { // the service needs a moment to open its socket
                 await self.refresh()
-                if self.status != nil { break }
+                if self.status != nil || self.isDenied { break }
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-            if self.status == nil {
+            if self.isDenied {
+                // A standard account: the trial runs, and this app cannot ask
+                // it how long it has left.
+                self.showInfo(loc("Deneme başladı: beş dakika sonra kendiliğinden kapanır. Bu hesap yönetici olmadığı için durumu burada görünmez.", "The trial is running: it stops by itself in five minutes. Its state does not show here, because this account is not an administrator."), seconds: 60)
+            } else if self.status == nil {
                 self.showActionError(loc("Deneme başlamadı. Ayrıntı \(Self.trialLog) dosyasında.", "The trial did not start. The details are in \(Self.trialLog)."), seconds: 30)
             } else {
                 self.showInfo(loc("Deneme başladı: beş dakika sonra kendiliğinden kapanır.", "The trial is running: it stops by itself in five minutes."), seconds: 8)
@@ -480,7 +523,7 @@ final class AppStore: ObservableObject {
                 return
             }
             var gone = false
-            for _ in 0..<60 { // up to 15 s
+            for _ in 0..<80 { // up to 20 s: the service takes at most 18
                 if !FileManager.default.fileExists(atPath: Self.trialDir) { gone = true; break }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
@@ -556,7 +599,8 @@ final class AppStore: ObservableObject {
 
     /// For the rendered screenshots (DevTools --render): states that only
     /// a real trial or a real proxy setting would bring about.
-    func preview(proxy: LocalProxy? = nil, trialEnd: Date? = nil, trialOver: Bool = false) {
+    func preview(proxy: LocalProxy? = nil, trialEnd: Date? = nil, trialOver: Bool = false, dnsLeft: Bool = false) {
+        previewDNSLeft = dnsLeft
         localProxy = proxy
         self.trialEnd = trialEnd
         self.trialOver = trialOver
@@ -724,6 +768,14 @@ final class AppStore: ObservableObject {
                 self.busy = false
                 return
             }
+            if (bundle as NSString).standardizingPath != Self.installedApp, !Self.isInPlace {
+                // The service is in, the app could not be copied (install
+                // only warns about it). Quitting now left nothing on screen.
+                self.showActionError(loc("Servis kuruldu ve çalışıyor, ama uygulama Uygulamalar klasörüne kopyalanamadı. AutoDPI'ı oraya kendiniz sürükleyin.", "The service is installed and running, but the app could not be copied to the Applications folder. Drag AutoDPI there yourself."), seconds: 60)
+                await self.refresh()
+                self.busy = false
+                return
+            }
             if (bundle as NSString).standardizingPath != Self.installedApp {
                 NSApp.terminate(nil) // the installed copy has been opened in this one's place
                 return
@@ -754,7 +806,7 @@ final class AppStore: ObservableObject {
     /// the administrator prompt. For the day the internet does not work and
     /// AutoDPI may be why.
     func confirmBrake() {
-        guard !busy, let script = Self.brakeScript else { return }
+        guard !busy, canBrake else { return }
         let a = NSAlert()
         a.alertStyle = .warning
         a.messageText = loc("Acil fren kullanılsın mı?", "Use the emergency brake?")
@@ -765,6 +817,14 @@ final class AppStore: ObservableObject {
         a.buttons[1].keyEquivalent = "\u{1b}" // Esc: macOS gives it only to a button named "Cancel"
         NSApp.activate(ignoringOtherApps: true)
         guard a.runModal() == .alertFirstButtonReturn else { return }
+        runBrake()
+    }
+
+    /// Runs the brake script: from the emergency brake, and from the card
+    /// about a DNS setting left behind (dnsLeftBehind).
+    func runBrake() {
+        guard !busy, let script = Self.brakeScript else { return }
+        let wasInstalled = serviceInstalled
         busy = true
         // Read by the shell, not run as a program of its own: the copy in
         // the app may still carry the mark of a download.
@@ -779,8 +839,10 @@ final class AppStore: ObservableObject {
             guard let self else { return }
             if let err {
                 self.showActionError(err, seconds: 20)
-            } else {
+            } else if wasInstalled {
                 self.braked = true
+            } else {
+                self.showInfo(loc("Ağ ayarlarınız eski hâline döndü.", "Your network settings are back to what they were."), seconds: 12)
             }
             await self.refresh()
             self.busy = false
@@ -842,6 +904,15 @@ final class AppStore: ObservableObject {
                 self.showInfo(loc("AutoDPI kaldırıldı; ağ ayarlarınız eski hâline döndü.", "AutoDPI was removed; your network settings are back to what they were."), seconds: 12)
             }
             if err == nil && purge {
+                // Reached by a copy run from elsewhere (the disk image, say);
+                // the installed one was closed by the removal. Its settings
+                // and cache are this process's own until it ends.
+                if let id = Bundle.main.bundleIdentifier {
+                    UserDefaults.standard.removePersistentDomain(forName: id)
+                    if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                        try? FileManager.default.removeItem(at: caches.appendingPathComponent(id))
+                    }
+                }
                 NSApp.terminate(nil) // the app went with everything else
                 return
             }

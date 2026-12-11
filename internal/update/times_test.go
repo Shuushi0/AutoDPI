@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Shuushi0/AutoDPI/internal/paths"
 )
 
 // An app put into place keeps the times it was built with: Finder compares
@@ -31,7 +33,7 @@ func TestReplaceTreeKeepsModificationTimes(t *testing.T) {
 	dst := filepath.Join(root, "Applications", "AutoDPI.app")
 	must(t, os.MkdirAll(filepath.Dir(dst), 0o755))
 	must(t, os.MkdirAll(dst, 0o755)) // an installed copy, replaced
-	must(t, ReplaceTree(src, dst))
+	must(t, ReplaceTree(paths.Set{Support: filepath.Join(root, "support")}, src, dst, 0))
 	for _, rel := range []string{"", "Contents", "Contents/MacOS", "Contents/MacOS/AutoDPI"} {
 		fi, err := os.Stat(filepath.Join(dst, rel))
 		must(t, err)
